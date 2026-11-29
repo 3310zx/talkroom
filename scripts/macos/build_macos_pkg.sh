@@ -8,8 +8,15 @@
 #
 # 流程：
 #   1. 校验 Release 产物存在，读取其 CFBundleShortVersionString（沿用工程版本，不臆造）；
-#   2. pkgbuild --component 生成组件包，--install-location /Applications；
-#   3. productbuild 合成最终分发包，并嵌入 Scripts/preinstall（退出旧实例）。
+#   2. pkgbuild --component 生成组件包，--install-location /Applications，
+#      并嵌入 Scripts/preinstall（退出旧实例）；
+#   3. productbuild --synthesize 生成 Distribution 模板，显式注入
+#      <title>Talkroom</title>（安装器窗口标题），再用 productbuild --distribution
+#      合成最终分发包。
+#
+# 为什么必须显式写 Distribution 的 title：
+#   直接 productbuild --package 合成时生成的 Distribution 不含 <title>，
+#   安装器窗口标题为空（显示「安装器」而非「欢迎使用"Talkroom"安装器」）。
 #
 # 明确不做：
 #   - 不签名、不公证（签名/公证需 Developer ID 证书，另行处理）；
@@ -95,12 +102,40 @@ pkgbuild \
     --scripts "${SCRIPTS_DIR}" \
     "${COMPONENT_PKG}"
 
-# ── 4. productbuild：合成最终分发包 ────────────────────────────────────
-log "productbuild → ${FINAL_PKG}"
+# ── 4. Distribution：synthesize 模板 + 注入安装器标题 ──────────────────
+DIST_DIR="${WORK_DIR}/distribution"
+rm -rf "${DIST_DIR}"
+mkdir -p "${DIST_DIR}"
+COMPONENT_NAME="$(basename "${COMPONENT_PKG}")"
+cp "${COMPONENT_PKG}" "${DIST_DIR}/${COMPONENT_NAME}"
+
+RAW_DIST="${DIST_DIR}/Distribution.raw"
+DIST_XML="${DIST_DIR}/Distribution"
+
+log "productbuild --synthesize → ${RAW_DIST}"
 productbuild \
-    --package "${COMPONENT_PKG}" \
-    --identifier "${PKG_IDENTIFIER}" \
-    --version "${APP_VERSION}" \
+    --synthesize \
+    --package "${DIST_DIR}/${COMPONENT_NAME}" \
+    "${RAW_DIST}"
+
+# 安装器窗口标题只认 Distribution 里的 <title>；模板默认没有该节点，
+# 缺省时窗口标题为空，故在 <installer-gui-script> 后紧跟插入。
+awk -v app="${APP_NAME}" '
+    { print }
+    !done && /<installer-gui-script/ { print "    <title>" app "</title>"; done = 1 }
+' "${RAW_DIST}" > "${DIST_XML}"
+
+if ! grep -q "<title>${APP_NAME}</title>" "${DIST_XML}"; then
+    echo "[build-pkg] 错误: 未能向 Distribution 注入 <title>${APP_NAME}</title>" >&2
+    exit 1
+fi
+log "Distribution title: ${APP_NAME}"
+
+# ── 5. productbuild --distribution：合成最终分发包 ─────────────────────
+log "productbuild --distribution → ${FINAL_PKG}"
+productbuild \
+    --distribution "${DIST_XML}" \
+    --package-path "${DIST_DIR}" \
     "${FINAL_PKG}"
 
 log "完成: ${FINAL_PKG} ($(du -h "${FINAL_PKG}" | awk '{print $1}'))"

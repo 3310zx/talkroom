@@ -31,7 +31,7 @@ scripts/macos/build_macos_pkg.sh -o dist
 
 | 文件 | 作用 |
 | --- | --- |
-| `build_macos_pkg.sh` | `pkgbuild --component --install-location /Applications` 生成组件包，再 `productbuild` 合成最终 pkg |
+| `build_macos_pkg.sh` | `pkgbuild --component --install-location /Applications` 生成组件包；`productbuild --synthesize` 出 Distribution 模板并注入 `<title>Talkroom</title>`，再 `productbuild --distribution` 合成最终 pkg |
 | `pkg_scripts/preinstall` | 安装前脚本：检测并退出运行中的 Talkroom（AppleScript quit → SIGTERM → SIGKILL），确保不算「应用程序正在使用」而替换失败 |
 
 ## 版本与标识
