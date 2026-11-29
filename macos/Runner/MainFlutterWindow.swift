@@ -8,7 +8,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     static let defaultHeight: CGFloat = 800
     // Talkroom macOS 重构：桌面端默认两栏（会话列表 | 聊天区），
     // 最小宽度从 1200 放宽到 1000；详情面板需窗口 >= 1000 才可展开。
-    static let minWidth: CGFloat = 1000
+    /// P3：桌面端最小宽度下调到 900（三栏 + 详情面板仍可用）。
+    static let minWidth: CGFloat = 900
     static let minHeight: CGFloat = 700
   }
 

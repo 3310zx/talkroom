@@ -17,6 +17,7 @@ import '../services/update_service.dart';
 import 'about/about_page.dart';
 import 'chat/chat_detail_panel.dart';
 import 'chat/chat_page.dart';
+import 'desktop/desktop_chat_actions.dart';
 import 'desktop/desktop_shell.dart';
 import 'menu_commands.dart';
 import 'session_list/session_list_page.dart';
@@ -63,6 +64,33 @@ class _HomePageState extends ConsumerState<HomePage> {
       MenuCommandBus.register(
           MenuAction.newConversation, _newConversationFromMenu);
       MenuCommandBus.register(MenuAction.openSyncServer, _openSyncServerFromMenu);
+      // P3：桌面端会话 / 视图命令，统一经桌面外壳转发到聊天页。
+      MenuCommandBus.register(
+        MenuAction.conversationParams,
+        () => _desktopChatAction(DesktopChatAction.conversationParams),
+      );
+      MenuCommandBus.register(
+        MenuAction.exportConversation,
+        () => _desktopChatAction(DesktopChatAction.exportConversation),
+      );
+      MenuCommandBus.register(
+        MenuAction.compressContext,
+        () => _desktopChatAction(DesktopChatAction.compressContext),
+      );
+      MenuCommandBus.register(
+        MenuAction.viewContextSummary,
+        () => _desktopChatAction(DesktopChatAction.viewContextSummary),
+      );
+      MenuCommandBus.register(
+        MenuAction.clearContextSummary,
+        () => _desktopChatAction(DesktopChatAction.clearContextSummary),
+      );
+      MenuCommandBus.register(MenuAction.toggleSidebar, _toggleSidebarFromMenu);
+      MenuCommandBus.register(
+        MenuAction.toggleDetailPanel,
+        _toggleDetailPanelFromMenu,
+      );
+      MenuCommandBus.register(MenuAction.searchChats, _openSearchFromMenu);
     }
     Future<void>(() async {
       try {
@@ -156,6 +184,14 @@ class _HomePageState extends ConsumerState<HomePage> {
       MenuCommandBus.unregister(MenuAction.checkUpdate);
       MenuCommandBus.unregister(MenuAction.newConversation);
       MenuCommandBus.unregister(MenuAction.openSyncServer);
+      MenuCommandBus.unregister(MenuAction.conversationParams);
+      MenuCommandBus.unregister(MenuAction.exportConversation);
+      MenuCommandBus.unregister(MenuAction.compressContext);
+      MenuCommandBus.unregister(MenuAction.viewContextSummary);
+      MenuCommandBus.unregister(MenuAction.clearContextSummary);
+      MenuCommandBus.unregister(MenuAction.toggleSidebar);
+      MenuCommandBus.unregister(MenuAction.toggleDetailPanel);
+      MenuCommandBus.unregister(MenuAction.searchChats);
     }
     super.dispose();
   }
@@ -198,6 +234,26 @@ class _HomePageState extends ConsumerState<HomePage> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(content: Text('已新建会话')));
+  }
+
+  /// P3：会话动作通过桌面外壳转发（先回到聊天视图再触发动作）。
+  void _desktopChatAction(DesktopChatAction action) {
+    _desktopShellKey.currentState?.runChatAction(action);
+  }
+
+  /// P3：显示 / 隐藏侧栏（⌘⌃S），状态由外壳落盘持久化。
+  void _toggleSidebarFromMenu() {
+    _desktopShellKey.currentState?.toggleSidebar();
+  }
+
+  /// P3：显示 / 隐藏详情面板（⌘I）。
+  void _toggleDetailPanelFromMenu() {
+    _desktopShellKey.currentState?.toggleDetailPanel();
+  }
+
+  /// P3：打开跨会话搜索（⌘F）。
+  void _openSearchFromMenu() {
+    _desktopShellKey.currentState?.openSearch();
   }
 
   void _openSyncServerFromMenu() {

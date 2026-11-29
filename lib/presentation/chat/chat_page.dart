@@ -31,6 +31,8 @@ import '../../services/context_assembler.dart';
 import '../../services/context_compressor.dart';
 import '../../services/conversation_exporter.dart';
 import '../../services/attachment_parser.dart';
+// P3：macOS 原生工具栏 / 菜单栏的会话动作由此页接管。
+import '../desktop/desktop_chat_actions.dart';
 import '../api_config/api_config_list_page.dart';
 import '../search/global_search_page.dart';
 import '../widgets/message_bubble.dart';
@@ -191,10 +193,19 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     _initSpeech();
     // v1.2.18：监听滚动位置，离底时显示「回到最新 / 返回上一条」。
     _scrollController.addListener(_onScrollChanged);
+    // P3：macOS 桌面端会话参数 / 导出 / 压缩上下文由窗口标题栏与菜单栏触发，
+    // 本页（embedded 模式）只负责实现与注册回调。
+    if (AppPlatform.isMacOS) {
+      DesktopChatActionBus.register(_handleDesktopAction);
+    }
   }
 
   @override
   void dispose() {
+    // P3：注销桌面端动作回调，避免外壳在页面销毁后触发已释放的 State。
+    if (AppPlatform.isMacOS) {
+      DesktopChatActionBus.unregister(_handleDesktopAction);
+    }
     // H1：主动取消进行中的流式请求，避免 dispose 后回调触发 setState。
     _cancelToken?.cancel();
     _cancelToken = null;
@@ -319,44 +330,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
             IconButton(
               icon: const Icon(Icons.tune),
               tooltip: '会话参数',
-              onPressed: () async {
-                final changed = await Navigator.of(context).push<bool>(
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        ConversationParamPage(conversation: selected),
-                  ),
-                );
-                if (changed == true && mounted) {
-                  final updated = await ref
-                      .read(appDatabaseProvider)
-                      .conversationRepository
-                      .getById(selected.id!);
-                  if (updated != null) {
-                    ref.read(selectedConversationProvider.notifier).state =
-                        updated;
-                  }
-                }
-              },
+              onPressed: () => _openConversationParams(selected),
             ),
           // R11：导出当前会话（Markdown / 纯文本 / PDF）。
           if (selected != null)
             IconButton(
               icon: const Icon(Icons.ios_share),
               tooltip: '导出会话',
-              onPressed: () {
-                final exportMessages = ref.read(messagesProvider).where((m) {
-                  return m.role == 'user' || m.role == 'assistant';
-                }).toList();
-                if (exportMessages.isEmpty) {
-                  _showSnack('当前会话暂无消息可导出');
-                  return;
-                }
-                ConversationExporter.exportConversation(
-                  context,
-                  selected,
-                  exportMessages,
-                );
-              },
+              onPressed: () => _exportConversation(selected),
             ),
           // v1.2.24：上下文压缩相关操作（手动压缩 / 查看摘要 / 清除摘要）。
           if (selected != null)
@@ -547,6 +528,63 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           ),
         ),
       ),
+    );
+  }
+
+  /// 桌面端动作入口（macOS 窗口标题栏工具栏 / 菜单栏 → 本页实现）。
+  ///
+  /// P3：桌面端不再由聊天页自带 AppBar 承载这四个动作，改由外壳触发；
+  /// 未选中会话时给出中文提示，不抛异常。
+  void _handleDesktopAction(DesktopChatAction action) {
+    if (!mounted) return;
+    final selected = ref.read(selectedConversationProvider);
+    if (selected == null) {
+      _showSnack('请先在左侧选择一个会话');
+      return;
+    }
+    switch (action) {
+      case DesktopChatAction.conversationParams:
+        _openConversationParams(selected);
+      case DesktopChatAction.exportConversation:
+        _exportConversation(selected);
+      case DesktopChatAction.compressContext:
+        _manualCompressContext(selected);
+      case DesktopChatAction.viewContextSummary:
+        _showContextSummary(selected);
+      case DesktopChatAction.clearContextSummary:
+        _clearContextSummary(selected);
+    }
+  }
+
+  /// 打开会话参数页并在返回后刷新选中会话（移动端 AppBar 与桌面工具栏共用）。
+  Future<void> _openConversationParams(Conversation conversation) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ConversationParamPage(conversation: conversation),
+      ),
+    );
+    if (changed != true || !mounted) return;
+    final id = conversation.id;
+    if (id == null) return;
+    final updated =
+        await ref.read(appDatabaseProvider).conversationRepository.getById(id);
+    if (updated == null || !mounted) return;
+    ref.read(selectedConversationProvider.notifier).state = updated;
+  }
+
+  /// 导出当前会话（移动端 AppBar 与桌面工具栏共用）。
+  void _exportConversation(Conversation conversation) {
+    final exportMessages = ref.read(messagesProvider).where((m) {
+      return m.role == 'user' || m.role == 'assistant';
+    }).toList();
+    if (exportMessages.isEmpty) {
+      _showSnack('当前会话暂无消息可导出');
+      return;
+    }
+    ConversationExporter.exportConversation(
+      context,
+      conversation,
+      exportMessages,
     );
   }
 

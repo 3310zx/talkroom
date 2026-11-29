@@ -161,6 +161,82 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
           ),
         ],
       ),
+      // P3：会话动作菜单（与窗口标题栏工具栏同源，经 DesktopChatActionBus）。
+      PlatformMenu(
+        label: '会话',
+        menus: [
+          PlatformMenuItem(
+            label: '会话参数…',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyP,
+              meta: true,
+              alt: true,
+            ),
+            onSelected: () =>
+                MenuCommandBus.fire(MenuAction.conversationParams),
+          ),
+          PlatformMenuItem(
+            label: '导出会话…',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyE,
+              meta: true,
+              shift: true,
+            ),
+            onSelected: () =>
+                MenuCommandBus.fire(MenuAction.exportConversation),
+          ),
+          PlatformMenuItem(
+            label: '压缩上下文',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyK,
+              meta: true,
+              shift: true,
+            ),
+            onSelected: () => MenuCommandBus.fire(MenuAction.compressContext),
+          ),
+          PlatformMenuItem(
+            label: '查看历史摘要',
+            onSelected: () =>
+                MenuCommandBus.fire(MenuAction.viewContextSummary),
+          ),
+          PlatformMenuItem(
+            label: '清除历史摘要',
+            onSelected: () =>
+                MenuCommandBus.fire(MenuAction.clearContextSummary),
+          ),
+        ],
+      ),
+      // P3：视图菜单（侧栏 / 详情面板 / 搜索）。
+      PlatformMenu(
+        label: '视图',
+        menus: [
+          PlatformMenuItem(
+            label: '显示 / 隐藏侧栏',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyS,
+              meta: true,
+              control: true,
+            ),
+            onSelected: () => MenuCommandBus.fire(MenuAction.toggleSidebar),
+          ),
+          PlatformMenuItem(
+            label: '显示 / 隐藏详情面板',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyI,
+              meta: true,
+            ),
+            onSelected: () => MenuCommandBus.fire(MenuAction.toggleDetailPanel),
+          ),
+          PlatformMenuItem(
+            label: '搜索会话…',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyF,
+              meta: true,
+            ),
+            onSelected: () => MenuCommandBus.fire(MenuAction.searchChats),
+          ),
+        ],
+      ),
       PlatformMenu(
         label: '编辑',
         menus: [

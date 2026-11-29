@@ -16,6 +16,32 @@ enum MenuAction {
 
   /// 打开同步服务器页
   openSyncServer,
+
+  // ── P3：桌面端会话与视图命令（与窗口标题栏工具栏同源）────────────
+
+  /// 会话参数（⌘⌥P）
+  conversationParams,
+
+  /// 导出会话（⌘⇧E）
+  exportConversation,
+
+  /// 压缩上下文（⌘⇧K）
+  compressContext,
+
+  /// 查看历史摘要
+  viewContextSummary,
+
+  /// 清除历史摘要
+  clearContextSummary,
+
+  /// 显示 / 隐藏侧栏（⌘⌃S）
+  toggleSidebar,
+
+  /// 显示 / 隐藏详情面板（⌘I）
+  toggleDetailPanel,
+
+  /// 跨会话搜索（⌘F）
+  searchChats,
 }
 
 /// 全局菜单命令总线：菜单栏回调与 HomePage 状态解耦。

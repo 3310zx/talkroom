@@ -244,7 +244,7 @@ void main() {
       expect(find.byType(Drawer), findsNothing);
       // shell 自带标题栏（含侧栏折叠按钮）。
       expect(find.byKey(DesktopShell.titleBarKey), findsOneWidget);
-      expect(find.byTooltip('隐藏侧栏'), findsOneWidget);
+      expect(find.byTooltip('隐藏侧栏（⌘⌃S）'), findsOneWidget);
 
       // P2：侧栏 + 工具栏两处玻璃材质区域均已接管（默认无材质时回退纯色）。
       expect(find.byType(DesktopGlassSurface), findsNWidgets(2));
@@ -263,7 +263,7 @@ void main() {
       );
 
       // 折叠：点击标题栏按钮。
-      await tester.tap(find.byTooltip('隐藏侧栏'));
+      await tester.tap(find.byTooltip('隐藏侧栏（⌘⌃S）'));
       await tester.pump();
 
       expect(find.byType(DesktopSidebar), findsNothing);
@@ -288,7 +288,7 @@ void main() {
       );
 
       // 展开：侧栏回来且恢复 280dp。
-      await tester.tap(find.byTooltip('显示侧栏'));
+      await tester.tap(find.byTooltip('显示侧栏（⌘⌃S）'));
       await tester.pump();
       expect(find.byType(DesktopSidebar), findsOneWidget);
       expect(

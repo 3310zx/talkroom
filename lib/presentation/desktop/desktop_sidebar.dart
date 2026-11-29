@@ -180,6 +180,10 @@ class DesktopSidebar extends ConsumerWidget {
               borderRadius: BorderRadius.circular(8),
               child: InkWell(
                 borderRadius: BorderRadius.circular(8),
+                // P3：悬停高亮（深浅色均可见），光标提示可点击。
+                hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+                focusColor: colorScheme.onSurface.withValues(alpha: 0.08),
+                mouseCursor: SystemMouseCursors.click,
                 onTap: () => _openSearch(context),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -324,6 +328,10 @@ class _SidebarConversationTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(7),
         child: InkWell(
           borderRadius: BorderRadius.circular(7),
+          // P3：悬停态反馈；选中项叠加更明显的色块，避免鼠标位置感丢失。
+          hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+          focusColor: colorScheme.onSurface.withValues(alpha: 0.08),
+          mouseCursor: SystemMouseCursors.click,
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -399,6 +407,10 @@ class _SidebarFooterTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(7),
       child: InkWell(
         borderRadius: BorderRadius.circular(7),
+        // P3：悬停态反馈（与列表条目保持一致）。
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+        focusColor: colorScheme.onSurface.withValues(alpha: 0.08),
+        mouseCursor: SystemMouseCursors.click,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

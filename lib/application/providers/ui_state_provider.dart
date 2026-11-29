@@ -4,6 +4,7 @@ import '../../core/glass.dart';
 import '../../core/platform.dart';
 import '../../domain/models/api_config.dart';
 import '../../domain/models/conversation.dart';
+import 'database_provider.dart';
 
 /// 当前选中会话（三栏/移动端共用）。
 final selectedConversationProvider =
@@ -27,12 +28,59 @@ final detailPanelVisibleProvider = StateProvider<bool>((ref) {
   return AppPlatform.isMacOS ? false : true;
 });
 
-/// 桌面端侧栏折叠状态（Talkroom macOS 重构 P1-A）。
+/// 桌面端侧栏折叠状态（Talkroom macOS 重构 P1-A / P3 持久化）。
 ///
 /// false = 展开（280dp 原生 sidebar）；true = 折叠（内容区占满窗口）。
-/// 状态保存在本 provider 中，窗口重排、会话切换、视图切换后仍记忆；
-/// 落盘持久化在 P3「桌面细节」阶段接入设置表。
-final desktopSidebarCollapsedProvider = StateProvider<bool>((ref) => false);
+/// 窗口重排、会话切换、视图切换后仍记忆，并在 P3 落盘到 settings 表，
+/// 应用重启后恢复上次状态。
+final desktopSidebarCollapsedProvider =
+    StateNotifierProvider<DesktopSidebarCollapsedNotifier, bool>((ref) {
+  return DesktopSidebarCollapsedNotifier(ref);
+});
+
+/// 侧栏折叠状态控制器（内存状态 + settings 表持久化）。
+///
+/// 读取失败（如测试未注入数据库）时保持默认「展开」，不影响外壳渲染。
+class DesktopSidebarCollapsedNotifier extends StateNotifier<bool> {
+  DesktopSidebarCollapsedNotifier(this._ref) : super(false) {
+    _restore();
+  }
+
+  /// settings 表中的键名（与移动端设置项共享同一 kv 表，键前缀区分）。
+  static const String storageKey = 'desktop.sidebarCollapsed';
+
+  final Ref _ref;
+
+  Future<void> _restore() async {
+    try {
+      final value = await _ref
+          .read(appDatabaseProvider)
+          .settingsRepository
+          .getValue(storageKey);
+      if (!mounted || value == null) return;
+      state = value == '1';
+    } catch (_) {
+      // 数据库不可用（部分测试场景）：保留默认展开态。
+    }
+  }
+
+  /// 设置折叠态并落盘（值未变化时不重复写库）。
+  Future<void> setCollapsed(bool collapsed) async {
+    if (state == collapsed) return;
+    state = collapsed;
+    try {
+      await _ref
+          .read(appDatabaseProvider)
+          .settingsRepository
+          .setValue(storageKey, collapsed ? '1' : '0');
+    } catch (_) {
+      // 写库失败只影响下次启动的恢复，不影响当前交互。
+    }
+  }
+
+  /// 切换折叠态（工具栏按钮 / ⌘⌃S 共用）。
+  Future<void> toggle() => setCollapsed(!state);
+}
 
 /// 桌面端原生玻璃材质类型（Talkroom macOS 重构 P2）。
 ///
