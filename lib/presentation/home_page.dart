@@ -17,6 +17,7 @@ import '../services/update_service.dart';
 import 'about/about_page.dart';
 import 'chat/chat_detail_panel.dart';
 import 'chat/chat_page.dart';
+import 'desktop/desktop_shell.dart';
 import 'menu_commands.dart';
 import 'session_list/session_list_page.dart';
 import 'settings/settings_page.dart';
@@ -46,6 +47,11 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// M7：宽屏 NavigationRail 选中态跟随设置抽屉开合。
   bool _railSettingsSelected = false;
+
+  /// P1-A：macOS 桌面外壳实例引用，用于把菜单栏命令路由进 shell
+  /// （设置 → 内容区切设置视图；新建会话 → 切回聊天视图）。
+  final GlobalKey<DesktopShellState> _desktopShellKey =
+      GlobalKey<DesktopShellState>();
 
   @override
   void initState() {
@@ -165,6 +171,11 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   void _openSettingsFromMenu() {
+    // P1-A：macOS 走桌面外壳的设置视图（侧栏保持可见），不再走宽屏 rail 分支。
+    if (AppPlatform.isMacOS) {
+      _desktopShellKey.currentState?.openSettings();
+      return;
+    }
     final width = MediaQuery.of(context).size.width;
     if (width >= 840) {
       setState(() => _railSettingsSelected = true);
@@ -180,6 +191,10 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   void _newConversationFromMenu() {
     ref.read(selectedConversationProvider.notifier).state = null;
+    // P1-A：macOS 桌面外壳下先切回聊天视图，再提示已新建会话。
+    if (AppPlatform.isMacOS) {
+      _desktopShellKey.currentState?.openChat();
+    }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(content: Text('已新建会话')));
@@ -245,6 +260,12 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    // Talkroom macOS 重构 P1-A：电脑端与平板端 UI 完全分离。
+    // macOS 直接进入原生 sidebar 两栏外壳（DesktopShell 承担 Scaffold 与
+    // 标题栏）；下方 840dp 分支仅服务平板/手机，逻辑保持逐字不变。
+    if (AppPlatform.isMacOS) {
+      return DesktopShell(key: _desktopShellKey);
+    }
     final mobileTab = ref.watch(mobileTabProvider);
     return LayoutBuilder(
       builder: (context, constraints) {

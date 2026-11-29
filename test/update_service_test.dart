@@ -114,6 +114,48 @@ void main() {
       );
     });
 
+    test('同时解析 APK / DMG / PKG 三类资产', () async {
+      final service = _service('''
+{
+  "tag_name": "v1.2.26",
+  "name": "Talkroom 1.2.26",
+  "body": "修复覆盖安装",
+  "assets": [
+    {"name": "llm_chat_app_v1.2.26.apk", "browser_download_url": "https://example.com/a.apk"},
+    {"name": "talkroom_v1.2.26.dmg", "browser_download_url": "https://example.com/a.dmg"},
+    {"name": "talkroom_v1.2.26.pkg", "browser_download_url": "https://example.com/a.pkg"}
+  ]
+}
+''');
+      final info = await service.fetchLatestRelease();
+
+      expect(info.apkUrl, 'https://example.com/a.apk');
+      expect(info.dmgUrl, 'https://example.com/a.dmg');
+      expect(info.pkgUrl, 'https://example.com/a.pkg');
+      expect(info.hasApk, isTrue);
+      expect(info.hasDmg, isTrue);
+      expect(info.hasPkg, isTrue);
+    });
+
+    test('只有 DMG 没有 PKG 时 hasPkg 为 false（回退前往 Releases 页）', () async {
+      final service = _service('''
+{
+  "tag_name": "v1.2.25",
+  "name": "Talkroom 1.2.25",
+  "body": "旧版仅有 dmg",
+  "assets": [
+    {"name": "talkroom_v1.2.25.dmg", "browser_download_url": "https://example.com/a.dmg"}
+  ]
+}
+''');
+      final info = await service.fetchLatestRelease();
+
+      expect(info.dmgUrl, 'https://example.com/a.dmg');
+      expect(info.pkgUrl, isNull);
+      expect(info.hasPkg, isFalse);
+      expect(info.apkUrl, isNull);
+    });
+
     test('无 APK 资产时 apkUrl 为 null', () async {
       final service = _service('''
 {

@@ -1,11 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/glass.dart';
 import '../../core/platform.dart';
 import '../../domain/models/api_config.dart';
 import '../../domain/models/conversation.dart';
 
 /// 当前选中会话（三栏/移动端共用）。
-final selectedConversationProvider = StateProvider<Conversation?>((ref) => null);
+final selectedConversationProvider =
+    StateProvider<Conversation?>((ref) => null);
 
 /// 当前选中 API 配置（聊天页顶栏展示模型名/API 名）。
 final selectedApiConfigProvider = StateProvider<ApiConfig?>((ref) => null);
@@ -24,3 +26,19 @@ final pendingSearchMessageIdProvider = StateProvider<int?>((ref) => null);
 final detailPanelVisibleProvider = StateProvider<bool>((ref) {
   return AppPlatform.isMacOS ? false : true;
 });
+
+/// 桌面端侧栏折叠状态（Talkroom macOS 重构 P1-A）。
+///
+/// false = 展开（280dp 原生 sidebar）；true = 折叠（内容区占满窗口）。
+/// 状态保存在本 provider 中，窗口重排、会话切换、视图切换后仍记忆；
+/// 落盘持久化在 P3「桌面细节」阶段接入设置表。
+final desktopSidebarCollapsedProvider = StateProvider<bool>((ref) => false);
+
+/// 桌面端原生玻璃材质类型（Talkroom macOS 重构 P2）。
+///
+/// 启动时由 [LlmChatApp] 读取 Runner 注入的窗口底层材质后写入；
+/// [DesktopGlassKind.none] 表示材质不可用（非 macOS / 系统降低透明度 /
+/// 注入失败），侧栏与工具栏回退为纯色表面。测试可直接 override。
+final desktopGlassKindProvider = StateProvider<DesktopGlassKind>(
+  (ref) => AppGlass.effectiveKind,
+);

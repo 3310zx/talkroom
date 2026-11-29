@@ -1,0 +1,93 @@
+#!/bin/sh
+#
+# Talkroom pkg 安装前脚本（由 macOS Installer 以 root 身份执行）
+#
+# 目的：安装新版本前先退出正在运行的旧实例，避免 macOS 在替换
+#       /Applications/Talkroom.app 时报「应用程序正在使用」而失败。
+#
+# 安全边界：
+#   - 只处理运行中的进程，不删除、不移动、不备份任何文件；
+#   - 绝不触碰用户数据目录（~/Library/Application Support/Talkroom、
+#     ~/Library/Containers/com.example.llmChatApp、Keychain 等一律不动）；
+#   - 不做 pkgutil --forget / 不卸载旧版本，仅让进程退出后由 Installer 覆盖。
+#
+# 日志：输出到 stderr，可在「安装器 → 窗口 → 显示日志」中看到。
+
+set -u
+
+APP_NAME="Talkroom"
+APP_PATH="/Applications/${APP_NAME}.app"
+BINARY_NAME="${APP_NAME}"
+
+log() {
+    echo "[talkroom-preinstall] $*" >&2
+}
+
+running_pids() {
+    # 精确匹配可执行文件名，避免误伤其他进程（如终端里的 grep）
+    pgrep -x "${BINARY_NAME}" 2>/dev/null || true
+}
+
+PIDS="$(running_pids)"
+if [ -z "${PIDS}" ]; then
+    log "未检测到运行中的 ${APP_NAME}，继续安装。"
+    exit 0
+fi
+
+log "检测到运行中的 ${APP_NAME}（PID: $(echo ${PIDS} | tr '\n' ' ')），准备退出。"
+
+# 优先走 AppleScript 优雅退出（允许应用保存窗口状态）。
+CONSOLE_USER="$(stat -f%Su /dev/console 2>/dev/null || echo '')"
+if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ]; then
+    CONSOLE_UID="$(id -u "${CONSOLE_USER}" 2>/dev/null || echo '')"
+    if [ -n "${CONSOLE_UID}" ]; then
+        log "以 GUI 用户 ${CONSOLE_USER}(uid=${CONSOLE_UID}) 身份请求 ${APP_NAME} 退出。"
+        launchctl asuser "${CONSOLE_UID}" /usr/bin/osascript \
+            -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
+    fi
+else
+    log "未取得 GUI 登录用户，跳过 AppleScript 优雅退出。"
+fi
+
+# 等待优雅退出，最多 5 秒。
+i=0
+while [ ${i} -lt 10 ]; do
+    if [ -z "$(running_pids)" ]; then
+        log "${APP_NAME} 已正常退出。"
+        exit 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+
+# 优雅退出超时：发 SIGTERM。
+log "优雅退出超时，发送 SIGTERM。"
+for pid in $(running_pids); do
+    kill -TERM "${pid}" 2>/dev/null || true
+done
+
+i=0
+while [ ${i} -lt 6 ]; do
+    if [ -z "$(running_pids)" ]; then
+        log "${APP_NAME} 已响应 SIGTERM 退出。"
+        exit 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+
+# 仍存活：SIGKILL 强制结束，确保 Installer 能替换 bundle。
+log "SIGTERM 未生效，发送 SIGKILL 强制结束。"
+for pid in $(running_pids); do
+    kill -KILL "${pid}" 2>/dev/null || true
+done
+
+sleep 0.5
+if [ -n "$(running_pids)" ]; then
+    log "警告：仍有 ${APP_NAME} 进程存活，安装可能因「应用正在使用」失败。"
+else
+    log "${APP_NAME} 已强制退出。"
+fi
+
+# 无论进程如何处理，都不在此处删除 /Applications 或用户数据，交由 Installer 覆盖。
+exit 0

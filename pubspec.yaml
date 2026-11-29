@@ -92,7 +92,7 @@ dependencies:
   qr_flutter: ^4.1.0
 
   # 局域网同步扫码配对（R15：手机端扫描电脑二维码自动配对）
-  mobile_scanner: ^5.2.3
+  mobile_scanner: ^7.4.0
   web: ^1.1.1
   cupertino_icons: ^1.0.8
 
@@ -113,6 +113,11 @@ hooks:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  # 仅用于性能取证（抽屉惯性滚动帧耗时测量），不参与业务构建。
+  integration_test:
+    sdk: flutter
+  flutter_driver:
     sdk: flutter
   flutter_lints: ^4.0.0
 

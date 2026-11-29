@@ -12,24 +12,17 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     static let minHeight: CGFloat = 700
   }
 
-  override func awakeFromNib() {
-    let flutterViewController = FlutterViewController()
-    self.contentViewController = flutterViewController
-    self.setFrame(self.frame, display: true)
-    RegisterGeneratedPlugins(registry: flutterViewController)
+  /// 窗口底层原生玻璃材质（P2）：铺在 Flutter 视图之下、整窗铺满。
+  /// Flutter 侧只在侧栏/工具栏区域留空让其透出，内容区保持不透明。
+  private var glassBackdrop: TalkroomGlassBackdrop?
 
-    // Talkroom macOS：原生窗口样式（非自绘模糊）。
-    // - 隐藏标题文字、透明标题栏：Flutter 工具栏内容延伸至标题栏区域，
-    //   与系统红绿灯按钮共存，形成「工具栏与内容」自然层次；
-    // - macOS Tahoe 上由系统对标题栏应用原生液态玻璃材质，旧版系统
-    //   自动回退为普通标题栏（无需自绘透明层冒充）。
-    self.title = "Talkroom"
-    self.titleVisibility = .hidden
-    self.titlebarAppearsTransparent = true
-    // 引擎（Flutter 3.47）未暴露内容延伸标题栏 API，采用原生透明标题栏 +
-    // 窗口背景与主题表面同色（深色 0x111111），使红绿灯与工具栏、内容
-    // 形成统一层次；不使用自绘透明层冒充系统材质，旧版 macOS 同样适用。
-    self.backgroundColor = NSColor(name: nil) { appearance in
+  /// 材质类型标识（"liquid" / "vibrancy" / "none"），经通道报给 Flutter，
+  /// 作为「侧栏是否透明」的唯一依据，避免出现透明但无材质的透底。
+  private var glassKind = "none"
+
+  /// 纯色回退底色：材质不可用（或系统降低透明度）时与主题表面同色。
+  private static func surfaceColor() -> NSColor {
+    return NSColor(name: nil) { appearance in
       let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
       return NSColor(
         calibratedRed: isDark ? 0.067 : 1.0,
@@ -37,9 +30,32 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         blue: isDark ? 0.067 : 1.0,
         alpha: 1.0)
     }
+  }
+
+  override func awakeFromNib() {
+    let flutterViewController = FlutterViewController()
+    // 玻璃材质由原生底层承担，Flutter 画布必须透明才能真正透出材质。
+    flutterViewController.backgroundColor = NSColor.clear
+    self.contentViewController = flutterViewController
+    self.setFrame(self.frame, display: true)
+    RegisterGeneratedPlugins(registry: flutterViewController)
+
+    // Talkroom macOS：原生窗口样式（非自绘模糊）。
+    // - 隐藏标题文字、透明标题栏：Flutter 工具栏内容延伸至标题栏区域，
+    //   与系统红绿灯按钮共存，形成「工具栏与内容」自然层次；
+    // - 标题栏区域的玻璃同样来自窗口底层材质（而非自绘透明层），
+    //   旧版系统自动回退为透明标题栏 + 纯色表面。
+    self.title = "Talkroom"
+    self.titleVisibility = .hidden
+    self.titlebarAppearsTransparent = true
+
+    // P2：在 Flutter 视图之下铺一整窗原生玻璃。
+    // 成功则窗口整体透明（材质透出桌面/窗口后方内容）；
+    // 失败（无可用宿主视图）则回退为纯色窗口背景，功能不受影响。
+    let glassInstalled = installGlassBackdrop(below: flutterViewController.view)
 
     // 暴露系统辅助功能偏好（增加对比度 / 降低透明度），供 Flutter 侧
-    // 在玻璃材质弱化/不可用时切换到高对比回退主题（保证深色可读性）。
+    // 在玻璃材质弱化/不可用时切换到高对比、纯色回退主题。
     let accessibilityChannel = FlutterMethodChannel(
       name: "talkroom/accessibility",
       binaryMessenger: flutterViewController.engine.binaryMessenger)
@@ -53,6 +69,26 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         "increaseContrast": ws.accessibilityDisplayShouldIncreaseContrast,
         "reduceTransparency": ws.accessibilityDisplayShouldReduceTransparency,
       ])
+    }
+
+    // 暴露窗口底层实际注入的材质类型，Flutter 侧据此决定侧栏/工具栏是否透出。
+    let glassChannel = FlutterMethodChannel(
+      name: "talkroom/glass",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    glassChannel.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "getBackdrop":
+        result(["kind": self?.glassKind ?? "none"])
+      case "setAppearance":
+        // 材质外观跟随 Flutter 主题亮度（而非系统外观），
+        // 避免「系统深色 + App 浅色」时玻璃渲染成深色块。
+        let isDark = (call.arguments as? String) == "dark"
+        self?.glassBackdrop?.appearance = NSAppearance(
+          named: isDark ? .darkAqua : .aqua)
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
     }
 
     // 最小尺寸约束：避免宽屏两栏布局被压垮
@@ -96,6 +132,41 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
     self.delegate = self
     super.awakeFromNib()
+
+    // 窗口透明化必须在 super.awakeFromNib() 之后执行：
+    // nib 加载会重置窗口背景色与 isOpaque，提前设置会被覆盖，
+    // 导致玻璃只能采样到窗口自身的浅色背景（看起来像纯白纯色），
+    // 透不出桌面内容。
+    if glassInstalled {
+      self.isOpaque = false
+      self.backgroundColor = NSColor.clear
+      flutterViewController.backgroundColor = NSColor.clear
+      flutterViewController.view.wantsLayer = true
+      flutterViewController.view.layer?.isOpaque = false
+      flutterViewController.view.layer?.backgroundColor = NSColor.clear.cgColor
+    } else {
+      self.isOpaque = true
+      self.backgroundColor = MainFlutterWindow.surfaceColor()
+    }
+  }
+
+  // MARK: - 原生玻璃材质
+
+  /// 把玻璃材质视图插到 [contentView] 之下（窗口最底层）。
+  ///
+  /// 返回是否注入成功；同步更新 [glassKind] 供 Flutter 查询。
+  private func installGlassBackdrop(below contentView: NSView) -> Bool {
+    // 材质必须挂在窗口 contentView 内部（FlutterView 之下）：
+    // 只有这样玻璃才会加入该窗口的 backdrop group，采样窗口后方的桌面内容；
+    // 挂在 NSThemeFrame 上时采样不到窗口外内容，深色外观下会渲染成深灰色块。
+    contentView.wantsLayer = true
+    contentView.layer?.backgroundColor = NSColor.clear.cgColor
+    let backdrop = TalkroomGlassBackdrop(frame: contentView.bounds)
+    backdrop.autoresizingMask = [.width, .height]
+    contentView.addSubview(backdrop, positioned: .below, relativeTo: contentView.subviews.first)
+    glassBackdrop = backdrop
+    glassKind = backdrop.kindName
+    return true
   }
 
   // MARK: - 尺寸记忆
@@ -106,5 +177,48 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private func persistFrame() {
     UserDefaults.standard.set(
       NSStringFromRect(self.frame), forKey: Persistence.frameKey)
+  }
+}
+
+/// Talkroom 窗口底层原生玻璃材质（P2）。
+///
+/// - macOS 26+：`NSGlassEffectView`（Liquid Glass，regular 样式）；
+/// - macOS 12–15：`NSVisualEffectView`（sidebar 材质，behindWindow 取窗口后方内容）。
+///
+/// 仅作为整窗底层材质使用，Flutter 侧不自绘模糊，材质始终是系统原生效果。
+final class TalkroomGlassBackdrop: NSView {
+  /// 材质类型标识："liquid" / "vibrancy"。
+  private(set) var kindName = "none"
+
+  private let material: NSView
+
+  override init(frame frameRect: NSRect) {
+    if #available(macOS 26.0, *) {
+      let glass = NSGlassEffectView(frame: frameRect)
+      glass.style = .regular
+      // 整窗铺满：圆角交给窗口自身形状，避免出现内嵌圆角亮边。
+      glass.cornerRadius = 0
+      material = glass
+      kindName = "liquid"
+    } else {
+      let effect = NSVisualEffectView(frame: frameRect)
+      effect.material = .sidebar
+      effect.blendingMode = .behindWindow
+      effect.state = .followsWindowActiveState
+      material = effect
+      kindName = "vibrancy"
+    }
+
+    super.init(frame: frameRect)
+
+    wantsLayer = true
+    material.frame = bounds
+    material.autoresizingMask = [.width, .height]
+    addSubview(material)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
   }
 }

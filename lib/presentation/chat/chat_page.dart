@@ -43,7 +43,14 @@ import 'conversation_param_page.dart';
 /// 增量更新助手气泡 → 完成/失败/停止三态落库；顶栏展示当前 API/模型名；
 /// 未配置 API 时给出引导跳设置页。
 class ChatPage extends ConsumerStatefulWidget {
-  const ChatPage({super.key});
+  const ChatPage({super.key, this.embedded = false});
+
+  /// macOS 桌面端内嵌模式（P1-A 结构分离）。
+  ///
+  /// 为 true 时由桌面外壳（DesktopShell）承担 Scaffold 与标题栏：本页不再
+  /// 渲染自己的 AppBar（标题/模型副标题/搜索/参数/导出/详情按钮）与移动端
+  /// 会话抽屉，避免与 shell 标题栏重复。默认 false，平板/手机路径行为不变。
+  final bool embedded;
 
   /// M3：附件大小上限（20MB），与文件选择器联动做发送前预检。
   static const int kMaxAttachmentBytes = 20 * 1024 * 1024;
@@ -251,8 +258,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     return Scaffold(
       // v1.2.0 M3：显式声明键盘弹起时压缩 body（resize），配合下方 viewPadding 避让逻辑。
       resizeToAvoidBottomInset: true,
-      drawer: isNarrow ? const ChatSessionDrawer() : null,
-      appBar: AppBar(
+      drawer: (!widget.embedded && isNarrow) ? const ChatSessionDrawer() : null,
+      // P1-A：macOS 桌面端由 DesktopShell 承担标题栏，此处不再渲染 AppBar。
+      appBar: widget.embedded
+          ? null
+          : AppBar(
         leading: isNarrow
             ? Builder(
                 builder: (context) => IconButton(

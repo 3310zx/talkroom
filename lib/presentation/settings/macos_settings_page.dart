@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,7 @@ import '../../domain/models/memory_item.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/prompt_template.dart';
 import '../../services/context_compressor.dart';
+import '../../services/pkg_installer.dart';
 import '../../services/update_service.dart';
 import '../about/about_page.dart';
 import '../active_tasks/active_task_edit_page.dart';
@@ -2929,14 +2931,24 @@ class _AboutPanelState extends ConsumerState<_AboutPanel> {
                 onPressed: () => Navigator.of(dialogContext).pop(),
                 child: const Text('稍后'),
               ),
-              FilledButton.icon(
+              TextButton(
                 onPressed: () {
                   Navigator.of(dialogContext).pop();
                   _launch(_releaseUrl);
                 },
-                icon: const Icon(Icons.download),
-                label: const Text('前往 Releases 页'),
+                child: const Text('前往 Releases 页'),
               ),
+              // pkg 覆盖安装通道：应用内下载后直接拉起系统安装器；
+              // 未上传 pkg 资产时仅保留「前往 Releases 页」。
+              if (update.hasPkg)
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(dialogContext).pop();
+                    _showPkgDownloadDialog(update);
+                  },
+                  icon: const Icon(Icons.system_update_alt),
+                  label: const Text('下载并安装'),
+                ),
             ],
           ),
         );
@@ -2978,6 +2990,27 @@ class _AboutPanelState extends ConsumerState<_AboutPanel> {
     } finally {
       if (mounted) setState(() => _checking = false);
     }
+  }
+
+  /// 应用内下载 pkg 并拉起系统安装器。
+  ///
+  /// 下载完成后由 [_PkgDownloadDialog] 自动调用系统「安装器」覆盖安装；
+  /// 拉起失败时在该对话框内引导前往 Releases 页兜底。
+  Future<void> _showPkgDownloadDialog(UpdateInfo update) async {
+    final url = update.pkgUrl;
+    if (url == null || url.isEmpty) return;
+    final version =
+        update.version.startsWith('v') ? update.version : 'v${update.version}';
+    HapticFeedback.mediumImpact();
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _PkgDownloadDialog(
+        url: url,
+        fileName: 'talkroom_$version.pkg',
+        releaseUrl: _releaseUrl,
+      ),
+    );
   }
 
   void _toast(String message) {
@@ -3357,6 +3390,220 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
             ],
         ],
       ),
+    );
+  }
+}
+
+// ── pkg 更新下载对话框 ───────────────────────────────────────────
+
+/// macOS pkg 更新下载对话框：下载进度 → 自动拉起系统安装器 → 失败兜底。
+///
+/// pkg 由系统「安装器」覆盖安装到 `/Applications`，安装前由 pkg 的
+/// preinstall 脚本退出运行中的旧进程，因此无需用户先手动卸载或删除旧版。
+/// 拉起安装器失败时，对话框内保留「前往 Releases 页」入口作为兜底。
+class _PkgDownloadDialog extends StatefulWidget {
+  const _PkgDownloadDialog({
+    required this.url,
+    required this.fileName,
+    required this.releaseUrl,
+  });
+
+  final String url;
+  final String fileName;
+  final String releaseUrl;
+
+  @override
+  State<_PkgDownloadDialog> createState() => _PkgDownloadDialogState();
+}
+
+class _PkgDownloadDialogState extends State<_PkgDownloadDialog> {
+  CancelToken? _cancelToken;
+  bool _downloading = true;
+  bool _launching = false;
+  int _received = 0;
+  int? _total;
+  String? _error;
+  String? _pkgPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    setState(() {
+      _downloading = true;
+      _launching = false;
+      _error = null;
+      _received = 0;
+      _total = null;
+      _pkgPath = null;
+    });
+    _cancelToken = CancelToken();
+    try {
+      final path = await PkgDownloader().downloadPkg(
+        url: widget.url,
+        fileName: widget.fileName,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _received = received;
+            _total = total;
+          });
+        },
+        cancelToken: _cancelToken,
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _pkgPath = path;
+      });
+      await _install();
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _error = '下载失败：${e.message ?? '网络异常'}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _error = '下载失败：$e';
+      });
+    }
+  }
+
+  /// 拉起系统安装器；成功则关闭对话框并提示，失败则在对话框内提示。
+  Future<void> _install() async {
+    final path = _pkgPath;
+    if (path == null) return;
+    setState(() => _launching = true);
+    final ok = await PkgInstaller.install(path);
+    if (!mounted) return;
+    if (ok) {
+      HapticFeedback.mediumImpact();
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop();
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('已打开系统安装器，请按提示完成覆盖安装')),
+        );
+      return;
+    }
+    setState(() {
+      _launching = false;
+      _error = '未能打开系统安装器。安装包已保存到：\n$path\n'
+          '可手动双击该 pkg 安装，或前往 Releases 页重新下载。';
+    });
+  }
+
+  Future<void> _openRelease() async {
+    try {
+      await launchUrl(
+        Uri.parse(widget.releaseUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      // 打不开链接时静默失败，桌面端一般由系统浏览器接管。
+    }
+  }
+
+  String _fmtMb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final progress = _total == null || _total == 0
+        ? 0.0
+        : (_received / _total!).clamp(0.0, 1.0).toDouble();
+
+    return AlertDialog(
+      title: const Text('下载并安装更新'),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_downloading) ...[
+              LinearProgressIndicator(value: progress),
+              const SizedBox(height: 12),
+              Text(
+                _total != null
+                    ? '${_fmtMb(_received)} / ${_fmtMb(_total!)}'
+                        '（${(progress * 100).toStringAsFixed(0)}%）'
+                    : _fmtMb(_received),
+                style: theme.textTheme.bodyMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '下载完成后将自动打开系统安装器，覆盖安装 Talkroom',
+                style: theme.textTheme.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+            ] else if (_launching) ...[
+              const SizedBox(height: 8),
+              const Center(
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '正在打开系统安装器…',
+                style: theme.textTheme.bodyMedium,
+                textAlign: TextAlign.center,
+              ),
+            ] else ...[
+              Icon(Icons.error_outline,
+                  color: theme.colorScheme.error, size: 36),
+              const SizedBox(height: 12),
+              Text(
+                _error ?? '安装包处理失败',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium,
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: _downloading
+          ? [
+              TextButton(
+                onPressed: () => _cancelToken?.cancel(),
+                child: const Text('取消'),
+              ),
+            ]
+          : _launching
+              ? null
+              : [
+                  TextButton(
+                    onPressed: _start,
+                    child: const Text('重新下载'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _pkgPath == null ? null : _install,
+                    icon: const Icon(Icons.system_update_alt),
+                    label: const Text('重试安装'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openRelease();
+                    },
+                    child: const Text('前往 Releases 页'),
+                  ),
+                ],
     );
   }
 }

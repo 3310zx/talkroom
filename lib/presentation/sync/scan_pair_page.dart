@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../../core/pair_codec.dart';
 import '../../core/utils.dart';
 
 /// 扫码配对页（R15，v1.0.15）。
@@ -48,7 +49,7 @@ class _ScanPairPageState extends State<ScanPairPage> {
       return;
     }
 
-    final parsed = _parsePairUrl(raw);
+    final parsed = parsePairUrl(raw);
     if (parsed == null) {
       _toast('未识别到配对二维码，请对准电脑端「本地服务器」页的二维码');
       _autoZoom();
@@ -71,18 +72,6 @@ class _ScanPairPageState extends State<ScanPairPage> {
     await _controller.setZoomScale((current + 0.15).clamp(0.0, 1.0));
   }
 
-  /// 解析约定格式：talkroom://pair?host=192.168.1.100&port=8787&code=123456
-  Map<String, String>? _parsePairUrl(String raw) {
-    if (!raw.startsWith('talkroom://pair')) return null;
-    final uri = Uri.tryParse(raw);
-    if (uri == null) return null;
-    final host = uri.queryParameters['host']?.trim() ?? '';
-    final port = uri.queryParameters['port']?.trim() ?? '';
-    final code = uri.queryParameters['code']?.trim() ?? '';
-    if (host.isEmpty || port.isEmpty || code.isEmpty) return null;
-    return {'host': host, 'port': port, 'code': code};
-  }
-
   void _toast(String message) {
     if (!mounted) return;
     showToast(context, message);
@@ -99,7 +88,7 @@ class _ScanPairPageState extends State<ScanPairPage> {
               controller: _controller,
               onDetect: _onDetect,
               // 问题④：相机打不开/权限被拒时给出明确失败提示，而非静默黑屏。
-              errorBuilder: (context, error, child) => Center(
+              errorBuilder: (context, error) => Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(

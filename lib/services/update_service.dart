@@ -36,6 +36,7 @@ class UpdateInfo {
     required this.body,
     this.apkUrl,
     this.dmgUrl,
+    this.pkgUrl,
   });
 
   /// 最新版本号（GitHub tag_name，如 v1.0.9）
@@ -49,12 +50,18 @@ class UpdateInfo {
   /// dmg 资产下载链接（macOS 桌面端更新通道：assets 中第一个 .dmg 的
   /// browser_download_url，可为空）
   final String? dmgUrl;
+  /// pkg 资产下载链接（macOS 覆盖安装通道：assets 中第一个 .pkg 的
+  /// browser_download_url，可为空）
+  final String? pkgUrl;
 
   /// 移动端是否可直接下载 APK。
   bool get hasApk => apkUrl != null && apkUrl!.isNotEmpty;
 
   /// 桌面端是否可直接下载 dmg。
   bool get hasDmg => dmgUrl != null && dmgUrl!.isNotEmpty;
+
+  /// 桌面端是否可直接下载 pkg（应用内下载后由系统安装器覆盖安装）。
+  bool get hasPkg => pkgUrl != null && pkgUrl!.isNotEmpty;
 }
 
 /// 检查更新服务：通过 GitHub Releases API 拉取最新版本并与当前版本比对。
@@ -130,17 +137,22 @@ class UpdateService {
         throw const FormatException('Release 缺少 tag_name');
       }
       String? apkUrl;
+      String? dmgUrl;
+      String? pkgUrl;
       final assets = data['assets'];
       if (assets is List) {
         for (final asset in assets) {
           if (asset is Map<String, dynamic>) {
             final name = asset['name'];
             final url = asset['browser_download_url'];
-            if (name is String &&
-                name.toLowerCase().endsWith('.apk') &&
-                url is String) {
+            if (name is! String || url is! String) continue;
+            final lower = name.toLowerCase();
+            if (apkUrl == null && lower.endsWith('.apk')) {
               apkUrl = url;
-              break;
+            } else if (dmgUrl == null && lower.endsWith('.dmg')) {
+              dmgUrl = url;
+            } else if (pkgUrl == null && lower.endsWith('.pkg')) {
+              pkgUrl = url;
             }
           }
         }
@@ -152,6 +164,8 @@ class UpdateService {
             : tag,
         body: (data['body'] is String ? data['body'] as String : '').trim(),
         apkUrl: apkUrl,
+        dmgUrl: dmgUrl,
+        pkgUrl: pkgUrl,
       );
       _cachedInfo = info;
       _cachedAt = now;

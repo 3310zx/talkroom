@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'application/providers/settings_provider.dart';
+import 'application/providers/ui_state_provider.dart';
 import 'core/accessibility.dart';
 import 'core/constants.dart';
+import 'core/glass.dart';
 import 'core/platform.dart';
 import 'core/theme.dart';
 import 'presentation/home_page.dart';
@@ -31,10 +33,15 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
   @override
   void initState() {
     super.initState();
-    // 读取系统辅助功能偏好（增加对比度/降低透明度），用于 Liquid Glass
-    // 弱化时的高对比回退主题；macOS 专属，异步读取不阻塞启动。
-    AppAccessibility.load().then((_) {
-      if (mounted) setState(() {});
+    // 读取系统辅助功能偏好（增加对比度/降低透明度）+ 窗口底层原生材质类型
+    // （macOS 26+ Liquid Glass / 12–15 NSVisualEffectView）；macOS 专属，
+    // 异步读取不阻塞启动，两者都只影响「玻璃区域」的呈现方式。
+    Future.wait([AppAccessibility.load(), AppGlass.load()]).then((_) {
+      if (!mounted) return;
+      // 材质可用性受「降低透明度」约束，统一落到 provider 供侧栏/工具栏消费。
+      ref.read(desktopGlassKindProvider.notifier).state =
+          AppGlass.effectiveKind;
+      setState(() {});
     });
   }
 
@@ -50,10 +57,9 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
     final customSeed = AppTheme.parseHexColor(
       settings[AppConstants.settingThemeCustomSeed],
     );
-    final seed =
-        (seedMode == AppSeedMode.custom && customSeed != null)
-            ? customSeed
-            : AppTheme.brandGreen;
+    final seed = (seedMode == AppSeedMode.custom && customSeed != null)
+        ? customSeed
+        : AppTheme.brandGreen;
 
     final app = DynamicColorBuilder(
       builder: (dynamicLight, dynamicDark) {
@@ -142,8 +148,7 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               LogicalKeyboardKey.keyN,
               meta: true,
             ),
-            onSelected: () =>
-                MenuCommandBus.fire(MenuAction.newConversation),
+            onSelected: () => MenuCommandBus.fire(MenuAction.newConversation),
           ),
           PlatformMenuItem(
             label: '同步服务器…',
