@@ -125,29 +125,37 @@ void main() {
 
       expect(find.byKey(DesktopShell.titleBarKey), findsOneWidget);
 
-      // 四个动作入口均已上移到窗口标题栏（tooltip 带快捷键提示）。
-      expect(
-        find.byTooltip(DesktopShortcuts.conversationParamsHint),
-        findsOneWidget,
-      );
-      expect(
-        find.byTooltip(DesktopShortcuts.exportConversationHint),
-        findsOneWidget,
-      );
-      expect(
-        find.byTooltip(DesktopShortcuts.compressContextHint),
-        findsOneWidget,
-      );
-      expect(find.byTooltip('展开详情面板（⌘I）'), findsOneWidget);
+      // MD1：四个动作入口收纳进右上角溢出菜单（tooltip 文案带快捷键提示）。
+      final overflow = find.byTooltip('更多操作');
+      expect(overflow, findsOneWidget);
 
-      // 无选中会话时，三个会话动作禁用（保持可见，避免工具栏布局跳动）。
-      final paramsBtn = tester.widget<IconButton>(
-        find.ancestor(
-          of: find.byTooltip(DesktopShortcuts.conversationParamsHint),
-          matching: find.byType(IconButton),
+      await tester.tap(overflow);
+      await tester.pumpAndSettle();
+
+      // 菜单内四个动作条目齐全。
+      expect(
+        find.text(DesktopShortcuts.conversationParamsHint),
+        findsOneWidget,
+      );
+      expect(
+        find.text(DesktopShortcuts.exportConversationHint),
+        findsOneWidget,
+      );
+      expect(find.text(DesktopShortcuts.compressContextHint), findsOneWidget);
+      expect(find.text('展开详情面板（⌘I）'), findsOneWidget);
+
+      // 无选中会话时，三个会话动作在菜单内禁用（保持可见，避免布局跳动）。
+      final disabledParamsItem = find.ancestor(
+        of: find.text(DesktopShortcuts.conversationParamsHint),
+        matching: find.byWidgetPredicate(
+          (w) => w is PopupMenuItem<dynamic> && w.enabled == false,
         ),
       );
-      expect(paramsBtn.onPressed, isNull);
+      expect(disabledParamsItem, findsOneWidget);
+
+      // 关闭溢出菜单，避免影响后续断言。
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
 
       debugDefaultTargetPlatformOverride = null;
       await disposeHome(tester);
@@ -162,12 +170,21 @@ void main() {
       );
       expect(container.read(detailPanelVisibleProvider), isFalse);
 
-      await tester.tap(find.byTooltip('展开详情面板（⌘I）'));
-      await tester.pump();
+      // MD1：详情开关位于右上角溢出菜单内。
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('展开详情面板（⌘I）'));
+      await tester.pumpAndSettle();
       expect(container.read(detailPanelVisibleProvider), isTrue);
-      expect(find.byTooltip('收起详情面板（⌘I）'), findsOneWidget);
+
+      // 菜单项文案随状态切换为「收起」。
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      expect(find.text('收起详情面板（⌘I）'), findsOneWidget);
 
       // 菜单栏命令（⌘I 快捷键同样走该命令）反向切换。
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
       MenuCommandBus.fire(MenuAction.toggleDetailPanel);
       await tester.pump();
       expect(container.read(detailPanelVisibleProvider), isFalse);

@@ -19,7 +19,9 @@ import '../../application/providers/settings_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
 import '../../core/file_io.dart' as file_io;
+import '../../core/md1_tokens.dart';
 import '../../core/platform.dart';
+import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/api_config.dart';
@@ -274,139 +276,141 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       appBar: widget.embedded
           ? null
           : AppBar(
-        leading: isNarrow
-            ? Builder(
-                builder: (context) => IconButton(
-                  icon: const Icon(Icons.menu),
-                  tooltip: '会话列表',
-                  onPressed: () => Scaffold.of(context).openDrawer(),
-                ),
-              )
-            : null,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              selected == null
-                  ? AppConstants.appName
-                  : conversationDisplayTitle(selected.title),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            InkWell(
-              onTap: _showModelPicker,
-              borderRadius: BorderRadius.circular(4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+              leading: isNarrow
+                  ? Builder(
+                      builder: (context) => IconButton(
+                        icon: const Icon(Icons.menu),
+                        tooltip: '会话列表',
+                        onPressed: () => Scaffold.of(context).openDrawer(),
+                      ),
+                    )
+                  : null,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Flexible(
-                    child: Text(
-                      _buildSubtitle(currentApi, currentModel),
-                      style: const TextStyle(fontSize: 11),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  Text(
+                    selected == null
+                        ? AppConstants.appName
+                        : conversationDisplayTitle(selected.title),
+                    style: Theme.of(context).textTheme.titleMedium,
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down,
-                    size: 14,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  InkWell(
+                    onTap: _showModelPicker,
+                    borderRadius: BorderRadius.circular(4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _buildSubtitle(currentApi, currentModel),
+                            style: const TextStyle(fontSize: 11),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.keyboard_arrow_down,
+                          size: 14,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-            ),
-          ],
-        ),
-        actions: [
-          // R12：跨会话全文搜索入口（窄屏聊天页同样可用）。
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: '搜索聊天记录',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const GlobalSearchPage()),
-            ),
-          ),
-          if (selected != null)
-            IconButton(
-              icon: const Icon(Icons.tune),
-              tooltip: '会话参数',
-              onPressed: () => _openConversationParams(selected),
-            ),
-          // R11：导出当前会话（Markdown / 纯文本 / PDF）。
-          if (selected != null)
-            IconButton(
-              icon: const Icon(Icons.ios_share),
-              tooltip: '导出会话',
-              onPressed: () => _exportConversation(selected),
-            ),
-          // v1.2.24：上下文压缩相关操作（手动压缩 / 查看摘要 / 清除摘要）。
-          if (selected != null)
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert),
-              tooltip: '更多',
-              onSelected: (value) {
-                switch (value) {
-                  case 'compress':
-                    _manualCompressContext(selected);
-                  case 'view':
-                    _showContextSummary(selected);
-                  case 'clear':
-                    _clearContextSummary(selected);
-                }
-              },
-              itemBuilder: (context) {
-                final hasSummary =
-                    (selected.contextSummary ?? '').trim().isNotEmpty;
-                return <PopupMenuEntry<String>>[
-                  const PopupMenuItem<String>(
-                    value: 'compress',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.compress),
-                      title: Text('压缩上下文'),
-                    ),
+              actions: [
+                // R12：跨会话全文搜索入口（窄屏聊天页同样可用）。
+                IconButton(
+                  icon: const Icon(Icons.search),
+                  tooltip: '搜索聊天记录',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const GlobalSearchPage()),
                   ),
-                  if (hasSummary)
-                    const PopupMenuItem<String>(
-                      value: 'view',
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(Icons.notes),
-                        title: Text('查看历史摘要'),
-                      ),
+                ),
+                if (selected != null)
+                  IconButton(
+                    icon: const Icon(Icons.tune),
+                    tooltip: '会话参数',
+                    onPressed: () => _openConversationParams(selected),
+                  ),
+                // R11：导出当前会话（Markdown / 纯文本 / PDF）。
+                if (selected != null)
+                  IconButton(
+                    icon: const Icon(Icons.ios_share),
+                    tooltip: '导出会话',
+                    onPressed: () => _exportConversation(selected),
+                  ),
+                // v1.2.24：上下文压缩相关操作（手动压缩 / 查看摘要 / 清除摘要）。
+                if (selected != null)
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert),
+                    tooltip: '更多',
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'compress':
+                          _manualCompressContext(selected);
+                        case 'view':
+                          _showContextSummary(selected);
+                        case 'clear':
+                          _clearContextSummary(selected);
+                      }
+                    },
+                    itemBuilder: (context) {
+                      final hasSummary =
+                          (selected.contextSummary ?? '').trim().isNotEmpty;
+                      return <PopupMenuEntry<String>>[
+                        const PopupMenuItem<String>(
+                          value: 'compress',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.compress),
+                            title: Text('压缩上下文'),
+                          ),
+                        ),
+                        if (hasSummary)
+                          const PopupMenuItem<String>(
+                            value: 'view',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.notes),
+                              title: Text('查看历史摘要'),
+                            ),
+                          ),
+                        if (hasSummary)
+                          const PopupMenuItem<String>(
+                            value: 'clear',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.restore),
+                              title: Text('清除历史摘要'),
+                            ),
+                          ),
+                      ];
+                    },
+                  ),
+                // Talkroom macOS 桌面端：详情面板展开/收起（两栏默认隐藏）。
+                // 断点与 home_page 一致（>=1000），窄窗口不显示按钮避免挤压。
+                if (AppPlatform.isMacOS &&
+                    MediaQuery.of(context).size.width >= 1000)
+                  IconButton(
+                    icon: Icon(
+                      ref.watch(detailPanelVisibleProvider)
+                          ? Icons.info
+                          : Icons.info_outline,
                     ),
-                  if (hasSummary)
-                    const PopupMenuItem<String>(
-                      value: 'clear',
-                      child: ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(Icons.restore),
-                        title: Text('清除历史摘要'),
-                      ),
-                    ),
-                ];
-              },
+                    tooltip: '详情面板',
+                    onPressed: () {
+                      final notifier =
+                          ref.read(detailPanelVisibleProvider.notifier);
+                      notifier.state = !notifier.state;
+                    },
+                  ),
+              ],
             ),
-          // Talkroom macOS 桌面端：详情面板展开/收起（两栏默认隐藏）。
-          // 断点与 home_page 一致（>=1000），窄窗口不显示按钮避免挤压。
-          if (AppPlatform.isMacOS && MediaQuery.of(context).size.width >= 1000)
-            IconButton(
-              icon: Icon(
-                ref.watch(detailPanelVisibleProvider)
-                    ? Icons.info
-                    : Icons.info_outline,
-              ),
-              tooltip: '详情面板',
-              onPressed: () {
-                final notifier = ref.read(detailPanelVisibleProvider.notifier);
-                notifier.state = !notifier.state;
-              },
-            ),
-        ],
-      ),
       body: Column(
         children: [
           // v1.2.24：有历史摘要时展示轻量提示（可点开查看摘要全文）。
@@ -435,6 +439,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   }
 
   Widget _buildEmptyState(BuildContext context, bool hasApi) {
+    // MD1（桌面嵌入形态）：居中空态范式，主操作交给右下角 FAB，
+    // 此处只保留「图标 + 一级文本 + 二级说明」三级信息。
+    if (md1Enabled && widget.embedded) {
+      return _buildMd1EmptyState(context, hasApi);
+    }
     final theme = Theme.of(context);
     return Center(
       child: Padding(
@@ -457,6 +466,50 @@ class _ChatPageState extends ConsumerState<ChatPage> {
               FilledButton.icon(
                 onPressed: _goAddApi,
                 icon: const Icon(Icons.add),
+                label: const Text('去添加 API'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// MD1 桌面空态：72dp 26% 灰化图标 + 一级文本 + 二级说明，水平内边距 32。
+  ///
+  /// 文案收敛为「一句标题 + 一句引导」，不再重复侧栏「还没有会话」的提示。
+  Widget _buildMd1EmptyState(BuildContext context, bool hasApi) {
+    final brightness = Theme.of(context).brightness;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Md1Tokens.emptyHorizontalPadding,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              hasApi ? Icons.forum_outlined : Icons.dns_outlined,
+              size: Md1Tokens.emptyIconSize,
+              color: Md1Tokens.emptyIconColor(brightness),
+            ),
+            const SizedBox(height: Md1Tokens.emptyIconTextGap),
+            Text(
+              hasApi ? '开始一段新对话' : '尚未添加 API 配置',
+              textAlign: TextAlign.center,
+              style: Md1Tokens.primaryTextStyle(brightness),
+            ),
+            const SizedBox(height: Md1Tokens.emptyTextGap),
+            Text(
+              hasApi ? '从左侧选择会话，或点击右下角按钮新建' : '先在设置中添加服务商，之后即可开始对话',
+              textAlign: TextAlign.center,
+              style: Md1Tokens.secondaryTextStyle(brightness),
+            ),
+            if (!hasApi) ...[
+              const SizedBox(height: Md1Tokens.emptyIconTextGap),
+              FilledButton.icon(
+                onPressed: _goAddApi,
+                icon: const Icon(Icons.add, size: 18),
                 label: const Text('去添加 API'),
               ),
             ],
@@ -676,10 +729,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         .read(conversationsProvider.notifier)
         .updateContextSummary(conversation.id!, null, null, null);
     if (!mounted) return;
-    final latest = ref
-        .read(conversationsProvider)
-        .firstWhere((c) => c.id == conversation.id,
-            orElse: () => conversation.copyWith(clearContextSummary: true));
+    final latest = ref.read(conversationsProvider).firstWhere(
+        (c) => c.id == conversation.id,
+        orElse: () => conversation.copyWith(clearContextSummary: true));
     _syncCompressedConversation(latest);
     _showSnack('已清除历史摘要');
   }
@@ -721,10 +773,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('压缩上下文'),
-        content: Text('将把较早的 ${split.older.length} 条消息（约 ${split.olderTokens} token）'
-            '压缩成一段摘要，并保留最近 ${split.tail.length} 条消息不压缩。\n\n'
-            '压缩不会删除任何原始消息，只在发送给模型时用摘要替代较早历史。\n'
-            '若已有摘要，将与新内容合并为新摘要。是否继续？'),
+        content:
+            Text('将把较早的 ${split.older.length} 条消息（约 ${split.olderTokens} token）'
+                '压缩成一段摘要，并保留最近 ${split.tail.length} 条消息不压缩。\n\n'
+                '压缩不会删除任何原始消息，只在发送给模型时用摘要替代较早历史。\n'
+                '若已有摘要，将与新内容合并为新摘要。是否继续？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -907,10 +960,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         return const _CompressionOutcome.skipped();
       }
       final updatedAt = DateTime.now().millisecondsSinceEpoch;
-      await ref
-          .read(conversationsProvider.notifier)
-          .updateContextSummary(
-              conversationId, result.summary, result.uptoMessageId, updatedAt);
+      await ref.read(conversationsProvider.notifier).updateContextSummary(
+          conversationId, result.summary, result.uptoMessageId, updatedAt);
       if (!mounted) {
         return _CompressionOutcome.success(
             result: result, conversation: conversation);

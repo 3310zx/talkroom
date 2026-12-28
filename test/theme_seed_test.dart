@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:llm_chat_app/core/md1_tokens.dart';
 import 'package:llm_chat_app/core/theme.dart';
 
 /// 主题取色（preset / custom / monet）相关单元测试。
@@ -42,9 +43,15 @@ void main() {
   });
 
   group('主题构建', () {
-    test('默认 preset 保持微信绿主色', () {
-      expect(AppTheme.light.colorScheme.primary, AppTheme.brandGreen);
-      expect(AppTheme.dark.colorScheme.primary, const Color(0xFF5FC95F));
+    test('默认 preset 主色随视觉体系（MD1 = 品牌 Indigo，M3 = 微信绿）', () {
+      // MD1 下预设分支主色被对齐到品牌 Indigo 500，深浅色一致；
+      // 关闭 md1Enabled 回退 M3 时仍保持微信绿（深色为历史提亮值）。
+      const expectedLight =
+          md1Enabled ? Md1Tokens.brandIndigo : AppTheme.brandGreen;
+      const expectedDark =
+          md1Enabled ? Md1Tokens.brandIndigo : Color(0xFF5FC95F);
+      expect(AppTheme.light.colorScheme.primary, expectedLight);
+      expect(AppTheme.dark.colorScheme.primary, expectedDark);
     });
 
     test('自定义 seed 浅色模式 primary 等于 seed', () {
@@ -65,9 +72,15 @@ void main() {
 
     test('莫奈降级路径：dynamicScheme 为 null 时回退预设 seed 构建', () {
       final t = AppTheme.monet(null);
-      expect(t.colorScheme.primary, AppTheme.brandGreen);
+      expect(
+        t.colorScheme.primary,
+        md1Enabled ? Md1Tokens.brandIndigo : AppTheme.brandGreen,
+      );
       final dark = AppTheme.monet(null, brightness: Brightness.dark);
-      expect(dark.colorScheme.primary, const Color(0xFF5FC95F));
+      expect(
+        dark.colorScheme.primary,
+        md1Enabled ? Md1Tokens.brandIndigo : const Color(0xFF5FC95F),
+      );
     });
 
     test('莫奈模式原样使用系统动态 scheme，不被手工固定值覆盖', () {

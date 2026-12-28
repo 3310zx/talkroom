@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
+import '../../core/md1_tokens.dart';
+import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../domain/models/conversation.dart';
 import '../about/about_page.dart';
@@ -115,17 +117,35 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
                   child: ColoredBox(
                     // 内容区必须不透明：玻璃仅用于侧栏/工具栏，聊天阅读区
                     // 不能被壁纸穿透，否则文字可读性下降。
-                    color: colorScheme.surface,
-                    child: KeyedSubtree(
-                      key: DesktopShell.contentKey,
-                      // IndexedStack 保活：切到设置再返回时聊天草稿/滚动位置不丢。
-                      child: IndexedStack(
-                        index: _view.index,
-                        children: const [
-                          ChatPage(embedded: true),
-                          MacosSettingsPage(),
-                        ],
-                      ),
+                    color: md1Enabled
+                        ? Md1Tokens.paperFor(Theme.of(context).brightness)
+                        : colorScheme.surface,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: KeyedSubtree(
+                            key: DesktopShell.contentKey,
+                            // IndexedStack 保活：切到设置再返回时聊天草稿/滚动
+                            // 位置不丢。
+                            child: IndexedStack(
+                              index: _view.index,
+                              children: const [
+                                ChatPage(embedded: true),
+                                MacosSettingsPage(),
+                              ],
+                            ),
+                          ),
+                        ),
+                        // MD1：空态下的主操作浮起为右下角 56dp 圆形 FAB。
+                        if (md1Enabled &&
+                            _view == DesktopContentView.chat &&
+                            ref.watch(selectedConversationProvider) == null)
+                          Positioned(
+                            right: 16,
+                            bottom: 96,
+                            child: _buildMd1EmptyStateFab(),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -137,7 +157,201 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
     );
   }
 
+  /// MD1 顶栏：实色 AppBar + 4dp 阴影、标题左对齐、次要动作收进右上角溢出菜单。
+  ///
+  /// 玻璃材质结构保留：[DesktopGlassSurface] 仍包裹工具栏，MD1 下由外层
+  /// [Material] 的实色 + elevation 覆盖（关掉 [md1Enabled] 即回退原生玻璃顶栏）。
+  Widget _buildMd1TitleBar(BuildContext context, bool collapsed) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final selected = ref.watch(selectedConversationProvider);
+    final showingSettings = _view == DesktopContentView.settings;
+    final title = showingSettings
+        ? '设置'
+        : (selected == null
+            ? AppConstants.appName
+            : conversationDisplayTitle(selected.title));
+    final foreground = colorScheme.onPrimary;
+
+    return SizedBox(
+      key: DesktopShell.titleBarKey,
+      height: 52,
+      child: Material(
+        // MD1 实色顶栏：主色铺满 + 4dp 下方阴影（不做透明/模糊）。
+        color: colorScheme.primary,
+        elevation: Md1Tokens.appBarElevation,
+        child: DesktopGlassSurface(
+          fallbackColor: colorScheme.primary,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: collapsed ? '显示侧栏（⌘⌃S）' : '隐藏侧栏（⌘⌃S）',
+                  icon: Icon(
+                    collapsed
+                        ? Icons.view_sidebar_outlined
+                        : Icons.view_sidebar,
+                    size: 20,
+                    color: foreground,
+                  ),
+                  iconSize: 20,
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    toggleSidebar();
+                  },
+                ),
+                const SizedBox(width: 4),
+                // 标题左对齐（MD1 规范：不做 centerTitle）。
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Md1Tokens.primaryFontSize,
+                      fontWeight: Md1Tokens.primaryFontWeight,
+                      color: foreground,
+                    ),
+                  ),
+                ),
+                // 次要动作（会话参数/导出/压缩/摘要/详情）收进右上角溢出菜单。
+                if (!showingSettings) _buildMd1OverflowMenu(selected),
+                IconButton(
+                  tooltip: DesktopShortcuts.searchChatsHint,
+                  icon: Icon(Icons.search, size: 20, color: foreground),
+                  iconSize: 20,
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    openSearch();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// MD1 右上角溢出菜单：把标题栏次要动作收纳为单入口。
+  Widget _buildMd1OverflowMenu(Conversation? selected) {
+    final theme = Theme.of(context);
+    final foreground = theme.colorScheme.onPrimary;
+    final enabled = selected != null;
+    final hasSummary = (selected?.contextSummary ?? '').trim().isNotEmpty;
+    final detailVisible = ref.watch(detailPanelVisibleProvider);
+
+    return PopupMenuButton<_Md1OverflowAction>(
+      tooltip: '更多操作',
+      icon: Icon(Icons.more_vert, size: 20, color: foreground),
+      iconSize: 20,
+      onSelected: (action) {
+        HapticFeedback.selectionClick();
+        switch (action) {
+          case _Md1OverflowAction.conversationParams:
+            DesktopChatActionBus.fire(DesktopChatAction.conversationParams);
+          case _Md1OverflowAction.exportConversation:
+            DesktopChatActionBus.fire(DesktopChatAction.exportConversation);
+          case _Md1OverflowAction.compressContext:
+            DesktopChatActionBus.fire(DesktopChatAction.compressContext);
+          case _Md1OverflowAction.viewContextSummary:
+            DesktopChatActionBus.fire(DesktopChatAction.viewContextSummary);
+          case _Md1OverflowAction.clearContextSummary:
+            DesktopChatActionBus.fire(DesktopChatAction.clearContextSummary);
+          case _Md1OverflowAction.toggleDetailPanel:
+            toggleDetailPanel();
+        }
+      },
+      itemBuilder: (context) => <PopupMenuEntry<_Md1OverflowAction>>[
+        PopupMenuItem<_Md1OverflowAction>(
+          value: _Md1OverflowAction.conversationParams,
+          enabled: enabled,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.tune, size: 18),
+            title: const Text(DesktopShortcuts.conversationParamsHint),
+          ),
+        ),
+        PopupMenuItem<_Md1OverflowAction>(
+          value: _Md1OverflowAction.exportConversation,
+          enabled: enabled,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.ios_share, size: 18),
+            title: const Text(DesktopShortcuts.exportConversationHint),
+          ),
+        ),
+        PopupMenuItem<_Md1OverflowAction>(
+          value: _Md1OverflowAction.compressContext,
+          enabled: enabled,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.compress, size: 18),
+            title: const Text(DesktopShortcuts.compressContextHint),
+          ),
+        ),
+        if (hasSummary)
+          PopupMenuItem<_Md1OverflowAction>(
+            value: _Md1OverflowAction.viewContextSummary,
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.notes, size: 18),
+              title: const Text('查看历史摘要'),
+            ),
+          ),
+        if (hasSummary)
+          PopupMenuItem<_Md1OverflowAction>(
+            value: _Md1OverflowAction.clearContextSummary,
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.restore, size: 18),
+              title: const Text('清除历史摘要'),
+            ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<_Md1OverflowAction>(
+          value: _Md1OverflowAction.toggleDetailPanel,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              detailVisible ? Icons.info : Icons.info_outline,
+              size: 18,
+            ),
+            title: Text(
+              detailVisible ? '收起详情面板（⌘I）' : '展开详情面板（⌘I）',
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// MD1 空态 FAB：56dp 正圆、Pink A200 底、白色图标（尺寸/颜色由主题令牌注入）。
+  Widget _buildMd1EmptyStateFab() {
+    return FloatingActionButton(
+      key: const Key('md1-empty-state-fab'),
+      tooltip: '新建会话',
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        // 空态语义：清空选中会话即回到「新对话」状态（与 ⌘N 一致）。
+        ref.read(selectedConversationProvider.notifier).state = null;
+        openChat();
+      },
+      child: const Icon(Icons.add),
+    );
+  }
+
   Widget _buildTitleBar(BuildContext context, bool collapsed) {
+    // MD1：切换为实色顶栏 + 溢出菜单布局；关闭开关回退下方原生玻璃顶栏。
+    if (md1Enabled) return _buildMd1TitleBar(context, collapsed);
+
     final colorScheme = Theme.of(context).colorScheme;
     final selected = ref.watch(selectedConversationProvider);
     final showingSettings = _view == DesktopContentView.settings;
@@ -158,9 +372,7 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
           child: Row(
             children: [
               IconButton(
-                tooltip: collapsed
-                    ? '显示侧栏（⌘⌃S）'
-                    : '隐藏侧栏（⌘⌃S）',
+                tooltip: collapsed ? '显示侧栏（⌘⌃S）' : '隐藏侧栏（⌘⌃S）',
                 icon: Icon(
                   collapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar,
                 ),
@@ -307,4 +519,14 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
       MaterialPageRoute(builder: (_) => const AboutPage()),
     );
   }
+}
+
+/// MD1 顶栏溢出菜单的动作集合（会话动作 + 详情面板开关）。
+enum _Md1OverflowAction {
+  conversationParams,
+  exportConversation,
+  compressContext,
+  viewContextSummary,
+  clearContextSummary,
+  toggleDetailPanel,
 }

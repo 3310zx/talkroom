@@ -1,4 +1,18 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+
+import 'md1_tokens.dart';
+
+/// 全局外观总开关（单一开关，改这一处即可整体切换视觉体系）。
+///
+/// - `true`（默认）：Material Design 1（Quantum Paper）—— 2dp 圆角、
+///   实色 AppBar + 4dp 阴影、卡片/按钮 elevation 2、FAB 6、纸面 0xFFFAFAFA，
+///   并强制 `useMaterial3 = false`；
+/// - `false`：回退既有 M3 方案（`useMaterial3 = true`），令牌常量保留但不生效。
+///
+/// 说明：主题只影响组件外观，不改任何业务逻辑与数据；莫奈（壁纸动态取色）
+/// 路径在两种取值下都可用（见 [AppTheme.monet]）。
+const bool md1Enabled = true;
 
 /// 主题模式：跟随系统 / 强制浅色 / 强制深色（持久化到 settings 表）。
 enum AppThemeMode {
@@ -10,6 +24,7 @@ enum AppThemeMode {
 
   /// 持久化存储值
   final String value;
+
   /// 设置页展示名
   final String label;
 
@@ -20,9 +35,8 @@ enum AppThemeMode {
         AppThemeMode.dark => ThemeMode.dark,
       };
 
-  static AppThemeMode fromValue(String? value) => AppThemeMode.values
-      .where((m) => m.value == value)
-      .firstOrNull ??
+  static AppThemeMode fromValue(String? value) =>
+      AppThemeMode.values.where((m) => m.value == value).firstOrNull ??
       AppThemeMode.system;
 }
 
@@ -43,12 +57,12 @@ enum AppSeedMode {
 
   /// 持久化存储值
   final String value;
+
   /// 设置页展示名
   final String label;
 
-  static AppSeedMode fromValue(String? value) => AppSeedMode.values
-      .where((m) => m.value == value)
-      .firstOrNull ??
+  static AppSeedMode fromValue(String? value) =>
+      AppSeedMode.values.where((m) => m.value == value).firstOrNull ??
       AppSeedMode.preset;
 }
 
@@ -186,9 +200,28 @@ abstract final class AppTheme {
         // —— error 语义 token ——
         error: isDark ? const Color(0xFFF2B8B5) : const Color(0xFFBA1A1A),
         onError: Colors.white,
-        errorContainer: isDark ? const Color(0xFF93000A) : const Color(0xFFFFDAD6),
+        errorContainer:
+            isDark ? const Color(0xFF93000A) : const Color(0xFFFFDAD6),
         onErrorContainer:
             isDark ? const Color(0xFFFFDAD6) : const Color(0xFF410002),
+      );
+    }
+
+    // MD1 品牌语义色：仅在使用默认预设色（非莫奈动态、非自定义取色）时，
+    // 把主色对齐 MD1 品牌 Indigo 500、强调色对齐 Pink A200。
+    // 莫奈（壁纸取色）与自定义取色保持用户/系统色值，不做覆盖。
+    if (md1Enabled &&
+        !(useDynamic && dynamicScheme != null) &&
+        seed == brandGreen) {
+      scheme = scheme.copyWith(
+        primary: Md1Tokens.brandIndigo,
+        onPrimary: Colors.white,
+        secondary: Md1Tokens.accentPink,
+        onSecondary: Colors.white,
+        secondaryContainer:
+            isDark ? const Color(0xFF5C1B33) : const Color(0xFFFFD9E2),
+        onSecondaryContainer:
+            isDark ? const Color(0xFFFFD9E2) : const Color(0xFF3E001D),
       );
     }
 
@@ -219,12 +252,62 @@ abstract final class AppTheme {
     return _buildThemeData(scheme, isDark: isDark);
   }
 
+  /// MD1 文字层级（2014 Roboto 基准）。
+  ///
+  /// - 一级：16sp / w500 / 黑(白) 87%（titleMedium、bodyLarge）；
+  /// - 二级：13sp / height 1.4 / 54%（bodyMedium），12sp 用于更小说明（bodySmall）。
+  static TextTheme _md1TextTheme({required bool isDark}) {
+    final brightness = isDark ? Brightness.dark : Brightness.light;
+    final typography = Typography.material2014(platform: defaultTargetPlatform);
+    final base = isDark ? typography.white : typography.black;
+    final primary = Md1Tokens.primaryTextColor(brightness);
+    final secondary = Md1Tokens.secondaryTextColor(brightness);
+    return base.copyWith(
+      titleLarge: base.titleLarge?.copyWith(
+        fontSize: 20,
+        fontWeight: FontWeight.w500,
+        color: primary,
+      ),
+      titleMedium: base.titleMedium?.copyWith(
+        fontSize: Md1Tokens.primaryFontSize,
+        fontWeight: Md1Tokens.primaryFontWeight,
+        color: primary,
+      ),
+      titleSmall: base.titleSmall?.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+        color: primary,
+      ),
+      bodyLarge: base.bodyLarge?.copyWith(
+        fontSize: Md1Tokens.primaryFontSize,
+        color: primary,
+      ),
+      bodyMedium: base.bodyMedium?.copyWith(
+        fontSize: Md1Tokens.secondaryFontSize,
+        height: Md1Tokens.secondaryLineHeight,
+        color: secondary,
+      ),
+      bodySmall: base.bodySmall?.copyWith(
+        fontSize: 12,
+        height: Md1Tokens.secondaryLineHeight,
+        color: secondary,
+      ),
+    );
+  }
+
   static ThemeData _buildThemeData(ColorScheme scheme, {required bool isDark}) {
+    final brightness = isDark ? Brightness.dark : Brightness.light;
     return ThemeData(
-      useMaterial3: true,
+      // MD1 开关：MD1 属 M2 体系，关闭 Material 3 的 tonal/大圆角范式，
+      // 圆角与 elevation 全部改由 [Md1Tokens] 驱动；开关关闭时回到 M3。
+      useMaterial3: !md1Enabled,
       colorScheme: scheme,
       fontFamily: fontFamily,
-      scaffoldBackgroundColor: scheme.surface,
+      // MD1 纸面底色（浅色 0xFFFAFAFA / 深色 0xFF121212）；M3 沿用 surface。
+      scaffoldBackgroundColor:
+          md1Enabled ? Md1Tokens.paperFor(brightness) : scheme.surface,
+      // MD1 文字层级：一级 16sp/w500 87%、二级 13sp/height1.4 54%。
+      textTheme: md1Enabled ? _md1TextTheme(isDark: isDark) : null,
       // M3 页面转场：统一使用 M3 FadeForwards 预测性转场。
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
@@ -235,13 +318,25 @@ abstract final class AppTheme {
           TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
         },
       ),
+      // MD1：实色 AppBar + 4dp 阴影 + 标题左对齐（M3 为透明底 + 居中标题）。
       appBarTheme: AppBarTheme(
-        backgroundColor: isDark ? scheme.surfaceContainer : Colors.white,
-        foregroundColor: isDark ? Colors.white : Colors.black87,
+        backgroundColor: md1Enabled
+            ? scheme.primary
+            : (isDark ? scheme.surfaceContainer : Colors.white),
+        foregroundColor: md1Enabled
+            ? scheme.onPrimary
+            : (isDark ? Colors.white : Colors.black87),
         surfaceTintColor: Colors.transparent,
-        elevation: 0.5,
-        scrolledUnderElevation: 2,
-        centerTitle: true,
+        elevation: md1Enabled ? Md1Tokens.appBarElevation : 0.5,
+        scrolledUnderElevation: md1Enabled ? Md1Tokens.appBarElevation : 2,
+        centerTitle: !md1Enabled,
+        titleTextStyle: md1Enabled
+            ? TextStyle(
+                fontSize: Md1Tokens.primaryFontSize,
+                fontWeight: Md1Tokens.primaryFontWeight,
+                color: scheme.onPrimary,
+              )
+            : null,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: isDark ? scheme.surfaceContainer : Colors.white,
@@ -275,35 +370,84 @@ abstract final class AppTheme {
       ),
       listTileTheme: ListTileThemeData(
         selectedColor: isDark ? Colors.white : Colors.black87,
-        selectedTileColor: scheme.primary.withValues(alpha: isDark ? 0.22 : 0.12),
+        selectedTileColor:
+            scheme.primary.withValues(alpha: isDark ? 0.22 : 0.12),
         iconColor: isDark ? Colors.white70 : Colors.black54,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(
+          borderRadius:
+              md1Enabled ? Md1Tokens.radius : BorderRadius.circular(12),
+        ),
       ),
+      // MD1：卡片为白色纸片 + elevation 2 + 2dp 圆角（M3 为 0 高度 + 12dp 圆角）。
       cardTheme: CardThemeData(
-        color: scheme.surfaceContainerLow,
+        color: md1Enabled
+            ? Md1Tokens.cardPaperFor(brightness)
+            : scheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        elevation: md1Enabled ? Md1Tokens.cardElevation : 0,
+        shape: RoundedRectangleBorder(
+          borderRadius:
+              md1Enabled ? Md1Tokens.radius : BorderRadius.circular(12),
+        ),
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      ),
+      // MD1 主按钮（Raised 语义）：elevation 2 + 2dp 圆角。
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: scheme.primary,
+          foregroundColor: scheme.onPrimary,
+          elevation: Md1Tokens.buttonElevation,
+          shape: RoundedRectangleBorder(borderRadius: Md1Tokens.radius),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: scheme.primary,
           foregroundColor: scheme.onPrimary,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          elevation: md1Enabled ? Md1Tokens.buttonElevation : 0,
+          shape: RoundedRectangleBorder(
+            borderRadius:
+                md1Enabled ? Md1Tokens.radius : BorderRadius.circular(12),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: scheme.primary),
+        style: TextButton.styleFrom(
+          foregroundColor: scheme.primary,
+          shape: RoundedRectangleBorder(
+            borderRadius:
+                md1Enabled ? Md1Tokens.radius : BorderRadius.circular(12),
+          ),
+        ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: scheme.primary,
           side: BorderSide(color: scheme.outline),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius:
+                md1Enabled ? Md1Tokens.radius : BorderRadius.circular(12),
+          ),
         ),
       ),
+      // MD1：56dp 圆形 FAB、Pink A200 底、elevation 6。
+      floatingActionButtonTheme: md1Enabled
+          ? FloatingActionButtonThemeData(
+              backgroundColor: Md1Tokens.accentPink,
+              foregroundColor: Colors.white,
+              elevation: Md1Tokens.fabElevation,
+              focusElevation: Md1Tokens.fabElevation,
+              hoverElevation: Md1Tokens.fabElevation + 2,
+              highlightElevation: Md1Tokens.fabElevation + 2,
+              shape: const CircleBorder(),
+              sizeConstraints: const BoxConstraints.tightFor(
+                width: Md1Tokens.fabSize,
+                height: Md1Tokens.fabSize,
+              ),
+            )
+          : const FloatingActionButtonThemeData(),
       inputDecorationTheme: InputDecorationTheme(
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -318,8 +462,9 @@ abstract final class AppTheme {
           borderSide: BorderSide(color: scheme.primary, width: 1.5),
         ),
         filled: true,
-        fillColor:
-            isDark ? scheme.surfaceContainerHighest : scheme.surfaceContainerLow,
+        fillColor: isDark
+            ? scheme.surfaceContainerHighest
+            : scheme.surfaceContainerLow,
         hintStyle: TextStyle(color: scheme.onSurfaceVariant),
       ),
       snackBarTheme: SnackBarThemeData(
@@ -327,8 +472,8 @@ abstract final class AppTheme {
             isDark ? scheme.surfaceContainerHigh : const Color(0xFF323232),
         // 暗色模式可读性修复：SnackBar 文字统一白色加粗，
         // 在深灰/深色背景上均保持高对比，亮暗主题一致可读。
-        contentTextStyle: const TextStyle(
-            color: Colors.white, fontWeight: FontWeight.w500),
+        contentTextStyle:
+            const TextStyle(color: Colors.white, fontWeight: FontWeight.w500),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
