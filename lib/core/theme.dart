@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import 'md1_tokens.dart';
 
@@ -319,25 +320,43 @@ abstract final class AppTheme {
         },
       ),
       // MD1：实色 AppBar + 4dp 阴影 + 标题左对齐（M3 为透明底 + 居中标题）。
-      appBarTheme: AppBarTheme(
-        backgroundColor: md1Enabled
+      // 状态栏图标明暗随 AppBar 底色亮度自适应，避免浅紫/深色底上图标看不清。
+      appBarTheme: () {
+        final appBarBg = md1Enabled
             ? scheme.primary
-            : (isDark ? scheme.surfaceContainer : Colors.white),
-        foregroundColor: md1Enabled
+            : (isDark ? scheme.surfaceContainer : Colors.white);
+        final appBarFg = md1Enabled
             ? scheme.onPrimary
-            : (isDark ? Colors.white : Colors.black87),
-        surfaceTintColor: Colors.transparent,
-        elevation: md1Enabled ? Md1Tokens.appBarElevation : 0.5,
-        scrolledUnderElevation: md1Enabled ? Md1Tokens.appBarElevation : 2,
-        centerTitle: !md1Enabled,
-        titleTextStyle: md1Enabled
-            ? TextStyle(
-                fontSize: Md1Tokens.primaryFontSize,
-                fontWeight: Md1Tokens.primaryFontWeight,
-                color: scheme.onPrimary,
-              )
-            : null,
-      ),
+            : (isDark ? Colors.white : Colors.black87);
+        final barIsDark =
+            ThemeData.estimateBrightnessForColor(appBarBg) == Brightness.dark;
+        return AppBarTheme(
+          backgroundColor: appBarBg,
+          foregroundColor: appBarFg,
+          surfaceTintColor: Colors.transparent,
+          elevation: md1Enabled ? Md1Tokens.appBarElevation : 0.5,
+          scrolledUnderElevation: md1Enabled ? Md1Tokens.appBarElevation : 2,
+          centerTitle: !md1Enabled,
+          systemOverlayStyle: SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness:
+                barIsDark ? Brightness.light : Brightness.dark,
+            statusBarBrightness:
+                barIsDark ? Brightness.dark : Brightness.light,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarIconBrightness:
+                isDark ? Brightness.light : Brightness.dark,
+            systemNavigationBarContrastEnforced: false,
+          ),
+          titleTextStyle: md1Enabled
+              ? TextStyle(
+                  fontSize: Md1Tokens.primaryFontSize,
+                  fontWeight: Md1Tokens.primaryFontWeight,
+                  color: appBarFg,
+                )
+              : null,
+        );
+      }(),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: isDark ? scheme.surfaceContainer : Colors.white,
         indicatorColor: scheme.primary.withValues(alpha: 0.16),

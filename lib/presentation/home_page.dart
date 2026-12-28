@@ -416,9 +416,9 @@ class _HomePageState extends ConsumerState<HomePage> {
             child: Scaffold(
               body: Row(
                 children: [
-                  SafeArea(
-                    right: false,
-                    child: NavigationRail(
+                  _buildRailWithStatusBar(
+                    context,
+                    NavigationRail(
                       selectedIndex: mobileTab,
                       onDestinationSelected: (index) =>
                           ref.read(mobileTabProvider.notifier).state = index,
@@ -527,9 +527,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       },
       body: Row(
         children: [
-          SafeArea(
-            right: false,
-            child: NavigationRail(
+          _buildRailWithStatusBar(
+            context,
+            NavigationRail(
               selectedIndex: _railSettingsSelected ? 1 : 0,
               onDestinationSelected: (index) {
                 if (index == 1) {
@@ -588,6 +588,40 @@ class _HomePageState extends ConsumerState<HomePage> {
                   : ChatPage(key: _chatKeepAliveKey),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// 左侧 NavigationRail 容器：顶部用与 AppBar 相同的底色填满状态栏高度，
+  /// 避免 Edge-to-Edge 平板横屏下左侧状态栏时钟落在黑色/深色块上看不清。
+  Widget _buildRailWithStatusBar(BuildContext context, NavigationRail rail) {
+    final theme = Theme.of(context);
+    final appBarBg =
+        theme.appBarTheme.backgroundColor ?? theme.colorScheme.primary;
+    final railBg = theme.navigationRailTheme.backgroundColor ??
+        theme.colorScheme.surfaceContainer;
+    final topInset = MediaQuery.paddingOf(context).top;
+    return ColoredBox(
+      color: railBg,
+      child: Stack(
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: topInset),
+            child: SafeArea(
+              top: false,
+              right: false,
+              child: rail,
+            ),
+          ),
+          if (topInset > 0)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: topInset,
+              child: ColoredBox(color: appBarBg),
+            ),
         ],
       ),
     );

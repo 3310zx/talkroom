@@ -118,13 +118,20 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
           themeMode: themeMode.themeMode,
           builder: AppPlatform.isAndroid
               ? (context, child) {
-                  final brightness = Theme.of(context).brightness;
-                  final isDark = brightness == Brightness.dark;
+                  final theme = Theme.of(context);
+                  final isDark = theme.brightness == Brightness.dark;
+                  final barBg = theme.appBarTheme.backgroundColor ??
+                      theme.colorScheme.primary;
+                  final barIsDark =
+                      ThemeData.estimateBrightnessForColor(barBg) ==
+                          Brightness.dark;
                   return AnnotatedRegion<SystemUiOverlayStyle>(
                     value: SystemUiOverlayStyle(
                       statusBarColor: Colors.transparent,
                       statusBarIconBrightness:
-                          isDark ? Brightness.light : Brightness.dark,
+                          barIsDark ? Brightness.light : Brightness.dark,
+                      statusBarBrightness:
+                          barIsDark ? Brightness.dark : Brightness.light,
                       systemNavigationBarColor: Colors.transparent,
                       systemNavigationBarIconBrightness:
                           isDark ? Brightness.light : Brightness.dark,

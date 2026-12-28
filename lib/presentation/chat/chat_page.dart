@@ -324,7 +324,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     selected == null
                         ? AppConstants.appName
                         : conversationDisplayTitle(selected.title),
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: Theme.of(context).appBarTheme.foregroundColor ??
+                              Theme.of(context).colorScheme.onPrimary,
+                        ),
                   ),
                   InkWell(
                     onTap: _showModelPicker,
@@ -335,7 +338,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                         Flexible(
                           child: Text(
                             _buildSubtitle(currentApi, currentModel),
-                            style: const TextStyle(fontSize: 11),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: (Theme.of(context)
+                                          .appBarTheme
+                                          .foregroundColor ??
+                                      Theme.of(context).colorScheme.onPrimary)
+                                  .withValues(alpha: 0.85),
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -344,7 +354,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                         Icon(
                           Icons.keyboard_arrow_down,
                           size: 14,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          color: (Theme.of(context)
+                                      .appBarTheme
+                                      .foregroundColor ??
+                                  Theme.of(context).colorScheme.onPrimary)
+                              .withValues(alpha: 0.85),
                         ),
                       ],
                     ),
