@@ -393,35 +393,101 @@ class _HomePageState extends ConsumerState<HomePage> {
     final mobileTab = ref.watch(mobileTabProvider);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 840;
+        final maxWidth = constraints.maxWidth;
+        final maxHeight = constraints.maxHeight;
+        final isShortLandscape = maxHeight < 500;
+        // 仅在「宽度足够且非手机矮横屏」时进入双栏/三栏平板布局；
+        // 手机横屏（如 915x412）走紧凑 NavigationRail + 单栏，释放垂直高度。
+        final wide = maxWidth >= 840 && !isShortLandscape;
         if (wide) {
           return _buildWide(context, constraints);
         }
-        // 窄屏（手机）：底部 NavigationBar 单栏 + IndexedStack 多 Tab。
-        return Scaffold(
-          body: IndexedStack(
-            index: mobileTab,
-            children: [
-              ChatPage(key: _chatKeepAliveKey),
-              const SettingsPage(),
-            ],
-          ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: mobileTab,
-            onDestinationSelected: (index) =>
-                ref.read(mobileTabProvider.notifier).state = index,
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.chat_bubble_outline),
-                selectedIcon: Icon(Icons.chat_bubble),
-                label: '聊天',
+        // 中等屏幕（600..839，折叠屏展开 / 小平板竖屏）及手机横屏：
+        // 左侧紧凑 NavigationRail + 单栏 IndexedStack，兼顾纵向视野与双手操作。
+        final useRail = maxWidth >= 600 || isShortLandscape;
+        if (useRail) {
+          return PopScope(
+            canPop: mobileTab == 0,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && mobileTab != 0) {
+                ref.read(mobileTabProvider.notifier).state = 0;
+              }
+            },
+            child: Scaffold(
+              body: Row(
+                children: [
+                  SafeArea(
+                    right: false,
+                    child: NavigationRail(
+                      selectedIndex: mobileTab,
+                      onDestinationSelected: (index) =>
+                          ref.read(mobileTabProvider.notifier).state = index,
+                      labelType: isShortLandscape
+                          ? NavigationRailLabelType.none
+                          : NavigationRailLabelType.all,
+                      destinations: const [
+                        NavigationRailDestination(
+                          icon: Icon(Icons.chat_bubble_outline),
+                          selectedIcon: Icon(Icons.chat_bubble),
+                          label: Text('聊天'),
+                        ),
+                        NavigationRailDestination(
+                          icon: Icon(Icons.settings_outlined),
+                          selectedIcon: Icon(Icons.settings),
+                          label: Text('设置'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(
+                    child: IndexedStack(
+                      index: mobileTab,
+                      children: [
+                        ChatPage(key: _chatKeepAliveKey),
+                        const SettingsPage(),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: '设置',
-              ),
-            ],
+            ),
+          );
+        }
+        // 窄屏竖屏（手机）：底部 NavigationBar 单栏 + IndexedStack 多 Tab。
+        // 设置 Tab 按系统返回键优先切回聊天 Tab，避免误退出应用。
+        return PopScope(
+          canPop: mobileTab == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && mobileTab != 0) {
+              ref.read(mobileTabProvider.notifier).state = 0;
+            }
+          },
+          child: Scaffold(
+            body: IndexedStack(
+              index: mobileTab,
+              children: [
+                ChatPage(key: _chatKeepAliveKey, bottomNavPresent: true),
+                const SettingsPage(bottomNavPresent: true),
+              ],
+            ),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: mobileTab,
+              onDestinationSelected: (index) =>
+                  ref.read(mobileTabProvider.notifier).state = index,
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.chat_bubble_outline),
+                  selectedIcon: Icon(Icons.chat_bubble),
+                  label: '聊天',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: '设置',
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -443,6 +509,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     final detailVisible = ref.watch(detailPanelVisibleProvider);
     final detailBreakpoint = AppPlatform.isMacOS ? 1000.0 : 1200.0;
     final showDetail = detailVisible && maxWidth >= detailBreakpoint;
+    // 仅在 >= 1440dp 时展开 NavigationRail，避免 1200dp 平板横屏三栏下
+    // 扩展 rail（256dp）+ 列表（280dp）+ 详情（300dp）过度挤压核心聊天区。
+    final extendRail = maxWidth >= 1440;
     return Scaffold(
       key: _wideScaffoldKey,
       // 设置面板从左侧滑入（覆盖 NavigationRail 之上）；v1.2.0 L1 固定 360dp 对齐 M3。
@@ -458,42 +527,42 @@ class _HomePageState extends ConsumerState<HomePage> {
       },
       body: Row(
         children: [
-          // v1.2.0 M2：>=1200dp 使用扩展 rail（extended，图标+文字横排、宽度约 256dp），
-          // <1200dp 保持紧凑 rail（labelType.all）；rail 宽度由组件自身自适应，
-          // 会话列表 leftWidth 与分割线位置不受影响。
-          NavigationRail(
-            selectedIndex: _railSettingsSelected ? 1 : 0,
-            onDestinationSelected: (index) {
-              if (index == 1) {
-                // 设置：macOS 直接切换全宽设置视图；iPad 从左侧滑出抽屉。
-                setState(() => _railSettingsSelected = true);
-                if (!AppPlatform.isMacOS) {
-                  _wideScaffoldKey.currentState?.openDrawer();
+          SafeArea(
+            right: false,
+            child: NavigationRail(
+              selectedIndex: _railSettingsSelected ? 1 : 0,
+              onDestinationSelected: (index) {
+                if (index == 1) {
+                  // 设置：macOS 直接切换全宽设置视图；iPad 从左侧滑出抽屉。
+                  setState(() => _railSettingsSelected = true);
+                  if (!AppPlatform.isMacOS) {
+                    _wideScaffoldKey.currentState?.openDrawer();
+                  }
+                } else {
+                  setState(() => _railSettingsSelected = false);
+                  if (!AppPlatform.isMacOS) {
+                    _wideScaffoldKey.currentState?.closeDrawer();
+                  }
+                  ref.read(mobileTabProvider.notifier).state = index;
                 }
-              } else {
-                setState(() => _railSettingsSelected = false);
-                if (!AppPlatform.isMacOS) {
-                  _wideScaffoldKey.currentState?.closeDrawer();
-                }
-                ref.read(mobileTabProvider.notifier).state = index;
-              }
-            },
-            extended: maxWidth >= 1200,
-            labelType: maxWidth >= 1200
-                ? NavigationRailLabelType.none
-                : NavigationRailLabelType.all,
-            destinations: const [
-              NavigationRailDestination(
-                icon: Icon(Icons.chat_bubble_outline),
-                selectedIcon: Icon(Icons.chat_bubble),
-                label: Text('聊天'),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: Text('设置'),
-              ),
-            ],
+              },
+              extended: extendRail,
+              labelType: extendRail
+                  ? NavigationRailLabelType.none
+                  : NavigationRailLabelType.all,
+              destinations: const [
+                NavigationRailDestination(
+                  icon: Icon(Icons.chat_bubble_outline),
+                  selectedIcon: Icon(Icons.chat_bubble),
+                  label: Text('聊天'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: Text('设置'),
+                ),
+              ],
+            ),
           ),
           const VerticalDivider(width: 1),
           // macOS：选中「设置」时右侧整区切换为桌面端设置视图

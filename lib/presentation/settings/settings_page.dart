@@ -31,7 +31,10 @@ import 'macos_settings_page.dart';
 ///
 /// 包含：API 配置管理、本地服务器（局域网）、参数设置占位。
 class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.bottomNavPresent = false});
+
+  /// 外层是否已渲染底部 NavigationBar（竖屏手机单栏）。
+  final bool bottomNavPresent;
 
   @override
   ConsumerState<SettingsPage> createState() => _SettingsPageState();
@@ -75,10 +78,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       settings[AppConstants.settingThemeSeedMode],
     );
 
+    final bottomInset =
+        widget.bottomNavPresent ? 0.0 : MediaQuery.viewPaddingOf(context).bottom;
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
-        children: [
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: ListView(
+          padding: EdgeInsets.only(bottom: 16 + bottomInset),
+          children: [
           _sectionHeader('外观'),
           ListTile(
             leading: const Icon(Icons.brightness_6_outlined),
@@ -273,6 +282,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             onTap: _checkForUpdate,
           ),
         ],
+      ),
       ),
     );
   }

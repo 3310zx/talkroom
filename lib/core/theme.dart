@@ -308,10 +308,10 @@ abstract final class AppTheme {
           md1Enabled ? Md1Tokens.paperFor(brightness) : scheme.surface,
       // MD1 文字层级：一级 16sp/w500 87%、二级 13sp/height1.4 54%。
       textTheme: md1Enabled ? _md1TextTheme(isDark: isDark) : null,
-      // M3 页面转场：统一使用 M3 FadeForwards 预测性转场。
+      // 页面转场：Android 启用系统预测性返回手势过渡，其它平台保持 FadeForwards。
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
           TargetPlatform.iOS: FadeForwardsPageTransitionsBuilder(),
           TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder(),
           TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),

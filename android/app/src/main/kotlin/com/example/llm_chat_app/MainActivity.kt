@@ -3,16 +3,43 @@ package com.example.llm_chat_app
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
+    private var shareChannel: MethodChannel? = null
+    private var pendingSharePayload: Map<String, Any>? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Android 15/16 Edge-to-Edge：内容延伸到透明状态栏与导航栏下方。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        extractShareIntent(intent)?.let { pendingSharePayload = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val payload = extractShareIntent(intent) ?: return
+        val ch = shareChannel
+        if (ch != null) {
+            ch.invokeMethod("onShareReceived", payload)
+        } else {
+            pendingSharePayload = payload
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "talkroom/apk_install"
@@ -30,6 +57,87 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val shareCh = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "talkroom/share_intent"
+        )
+        shareChannel = shareCh
+        shareCh.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "consumeInitialShare" -> {
+                    val payload = pendingSharePayload
+                    pendingSharePayload = null
+                    result.success(payload)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /** 解析 ACTION_SEND（文本 / 图片 / PDF），将 content:// 流拷贝到 cacheDir 供 Dart 安全读取。 */
+    private fun extractShareIntent(intent: Intent?): Map<String, Any>? {
+        if (intent == null || intent.action != Intent.ACTION_SEND) return null
+        val type = intent.type ?: ""
+        if (type.startsWith("text/")) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!text.isNullOrBlank()) {
+                return mapOf("kind" to "text", "text" to text)
+            }
+        }
+        val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        if (uri != null) {
+            val copied = copyUriToCache(uri, type)
+            if (copied != null) {
+                return mapOf("kind" to "file", "path" to copied.absolutePath)
+            }
+        }
+        return null
+    }
+
+    private fun copyUriToCache(uri: Uri, mimeType: String): File? {
+        return try {
+            val displayName = queryDisplayName(uri) ?: run {
+                val ext = when {
+                    mimeType.contains("png") -> "png"
+                    mimeType.contains("webp") -> "webp"
+                    mimeType.contains("gif") -> "gif"
+                    mimeType.contains("pdf") -> "pdf"
+                    mimeType.startsWith("image/") -> "jpg"
+                    else -> "bin"
+                }
+                "shared.${ext}"
+            }
+            val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val target = File(cacheDir, "shared_${System.currentTimeMillis()}_$safeName")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            if (target.length() > 0L) target else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else null
+                }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Android 8+（API 26）起安装未知来源应用需用户授权。 */
@@ -42,7 +150,6 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !packageManager.canRequestPackageInstalls()
             ) {
-                // 引导用户开启「安装未知应用」权限后返回，由用户再次点击安装。
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:$packageName")

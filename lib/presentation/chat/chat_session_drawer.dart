@@ -39,7 +39,7 @@ class ChatSessionDrawer extends ConsumerWidget {
     ];
 
     return Drawer(
-      width: MediaQuery.of(context).size.width * 0.82,
+      width: (MediaQuery.sizeOf(context).width * 0.82).clamp(280.0, 360.0),
       child: SafeArea(
         child: Column(
           children: [

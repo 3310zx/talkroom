@@ -17,6 +17,7 @@ import '../../application/providers/memories_provider.dart';
 import '../../application/providers/messages_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
+import '../../core/android_share_service.dart';
 import '../../core/constants.dart';
 import '../../core/file_io.dart' as file_io;
 import '../../core/macos_desktop_input.dart';
@@ -48,7 +49,11 @@ import 'conversation_param_page.dart';
 /// 增量更新助手气泡 → 完成/失败/停止三态落库；顶栏展示当前 API/模型名；
 /// 未配置 API 时给出引导跳设置页。
 class ChatPage extends ConsumerStatefulWidget {
-  const ChatPage({super.key, this.embedded = false});
+  const ChatPage({
+    super.key,
+    this.embedded = false,
+    this.bottomNavPresent = false,
+  });
 
   /// macOS 桌面端内嵌模式（P1-A 结构分离）。
   ///
@@ -56,6 +61,12 @@ class ChatPage extends ConsumerStatefulWidget {
   /// 渲染自己的 AppBar（标题/模型副标题/搜索/参数/导出/详情按钮）与移动端
   /// 会话抽屉，避免与 shell 标题栏重复。默认 false，平板/手机路径行为不变。
   final bool embedded;
+
+  /// 外层是否已渲染底部 NavigationBar（竖屏手机单栏）。
+  ///
+  /// 为 true 时底部系统手势条已由 NavigationBar 消费，输入栏不再重复叠加
+  /// `viewPadding.bottom`，避免两者之间出现多余空白。
+  final bool bottomNavPresent;
 
   /// M3：附件大小上限（20MB），与文件选择器联动做发送前预检。
   static const int kMaxAttachmentBytes = 20 * 1024 * 1024;
@@ -204,6 +215,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       MacosDesktopInputService.registerDropHandler(_attachFilesFromPaths);
       DesktopPasteInterceptor.onPaste = _handleDesktopPaste;
     }
+    if (AppPlatform.isAndroid) {
+      AndroidShareService.registerHandler(_handleAndroidShare);
+    }
   }
 
   @override
@@ -215,6 +229,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       if (identical(DesktopPasteInterceptor.onPaste, _handleDesktopPaste)) {
         DesktopPasteInterceptor.onPaste = null;
       }
+    }
+    if (AppPlatform.isAndroid) {
+      AndroidShareService.unregisterHandler(_handleAndroidShare);
     }
     // H1：主动取消进行中的流式请求，避免 dispose 后回调触发 setState。
     _cancelToken?.cancel();
@@ -275,16 +292,22 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     // 手机窄屏才需要会话抽屉；宽屏三栏已有左侧会话列表，不重复叠加。
     // v1.2.0 H1：与 HomePage 840dp 宽屏断点保持一致，避免 840-899dp 平板竖屏
     // 同时出现左侧会话列表与聊天页内会话抽屉的双入口。
-    final isNarrow = MediaQuery.of(context).size.width < 840;
+    final screenSize = MediaQuery.sizeOf(context);
+    // 手机横屏（高度 < 500dp）即便宽度 >= 840dp 也不走宽屏双栏，避免压缩聊天高度；
+    // 会话列表仍通过抽屉呼出。
+    final isShortLandscape = !widget.embedded && screenSize.height < 500;
+    final isNarrow = screenSize.width < 840 || isShortLandscape;
 
     return Scaffold(
       // v1.2.0 M3：显式声明键盘弹起时压缩 body（resize），配合下方 viewPadding 避让逻辑。
       resizeToAvoidBottomInset: true,
       drawer: (!widget.embedded && isNarrow) ? const ChatSessionDrawer() : null,
+      drawerEdgeDragWidth: (!widget.embedded && isNarrow) ? 48 : null,
       // P1-A：macOS 桌面端由 DesktopShell 承担标题栏，此处不再渲染 AppBar。
       appBar: widget.embedded
           ? null
           : AppBar(
+              toolbarHeight: isShortLandscape ? 44 : null,
               leading: isNarrow
                   ? Builder(
                       builder: (context) => IconButton(
@@ -429,7 +452,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
               children: [
                 Positioned.fill(
                   child: selected == null
-                      ? _buildEmptyState(context, apiConfigs.isEmpty)
+                      ? _buildEmptyState(
+                          context,
+                          apiConfigs.isNotEmpty || !apiNotifier.loaded,
+                        )
                       : _MessageListView(
                           scrollController: _scrollController,
                           nearBottom: _nearBottom,
@@ -1068,14 +1094,26 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     // v1.2.0 M3：Scaffold 已 resize 压缩 body，键盘弹起时不再叠加导航栏避让
     // （导航栏此时已被键盘覆盖），避免输入栏与键盘之间出现多余空隙。
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
-    final bottomInset =
-        viewInsetsBottom > 0 ? 0 : MediaQuery.viewPaddingOf(context).bottom;
+    final isShortLandscape =
+        !widget.embedded && MediaQuery.sizeOf(context).height < 500;
+    final bottomInset = (viewInsetsBottom > 0 || widget.bottomNavPresent)
+        ? 0.0
+        : MediaQuery.viewPaddingOf(context).bottom;
     // v1.2.0 H2：输入栏与消息列表同样限宽 760dp 居中，大屏不贴边拉伸。
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(12, 4, 12, 8.0 + bottomInset),
+    // 横屏补齐左右安全区避让挖孔屏摄像头/系统手势区。
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              12,
+              isShortLandscape ? 2 : 4,
+              12,
+              (isShortLandscape ? 4.0 : 8.0) + bottomInset,
+            ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1224,9 +1262,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     child: TextField(
                       controller: _inputController,
                       focusNode: _inputFocusNode,
-                      // R6 多行输入：自动增高，最大约 6 行，发送后重置高度。
+                      // R6 多行输入：自动增高，最大约 6 行（手机横屏收敛为 2 行，保护消息区）。
                       minLines: 1,
-                      maxLines: 6,
+                      maxLines: isShortLandscape ? 2 : 6,
                       textInputAction: TextInputAction.newline,
                       onSubmitted: (_) {
                         if (!_isSending) _send();
@@ -1278,6 +1316,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -1940,6 +1979,23 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text('选择文件失败：$e')));
       }
+    }
+  }
+
+  /// Android「分享 → Talkroom」接收回调：文本填入输入框，图片/PDF 加入待发送附件。
+  void _handleAndroidShare(AndroidSharePayload payload) {
+    if (!mounted) return;
+    if (payload.kind == 'text' && payload.text != null) {
+      final existing = _inputController.text;
+      final merged = existing.trim().isEmpty
+          ? payload.text!
+          : '$existing\n${payload.text!}';
+      _inputController
+        ..text = merged
+        ..selection = TextSelection.collapsed(offset: merged.length);
+      _inputFocusNode.requestFocus();
+    } else if (payload.kind == 'file' && payload.path != null) {
+      _attachFilesFromPaths([payload.path!]);
     }
   }
 
@@ -2957,6 +3013,8 @@ class _MessageListView extends ConsumerWidget {
                     constraints: const BoxConstraints(maxWidth: 760),
                     child: ListView.builder(
                       controller: scrollController,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       itemCount: messages.length,
                       itemBuilder: itemBuilder,

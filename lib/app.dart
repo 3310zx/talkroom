@@ -33,6 +33,9 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
   @override
   void initState() {
     super.initState();
+    if (AppPlatform.isAndroid) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     AppAccessibility.changeNotifier.addListener(_onAccessibilityChanged);
     // 读取系统辅助功能偏好（增加对比度/降低透明度）+ 窗口底层原生材质类型
     // （macOS 26+ Liquid Glass / 12–15 NSVisualEffectView）；macOS 专属，
@@ -113,6 +116,24 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
                   highContrast: AppAccessibility.increaseContrast,
                 ),
           themeMode: themeMode.themeMode,
+          builder: AppPlatform.isAndroid
+              ? (context, child) {
+                  final brightness = Theme.of(context).brightness;
+                  final isDark = brightness == Brightness.dark;
+                  return AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: SystemUiOverlayStyle(
+                      statusBarColor: Colors.transparent,
+                      statusBarIconBrightness:
+                          isDark ? Brightness.light : Brightness.dark,
+                      systemNavigationBarColor: Colors.transparent,
+                      systemNavigationBarIconBrightness:
+                          isDark ? Brightness.light : Brightness.dark,
+                      systemNavigationBarContrastEnforced: false,
+                    ),
+                    child: child ?? const SizedBox.shrink(),
+                  );
+                }
+              : null,
           home: const HomePage(),
         );
       },
