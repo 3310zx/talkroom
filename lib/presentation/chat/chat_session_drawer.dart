@@ -22,6 +22,22 @@ class ChatSessionDrawer extends ConsumerWidget {
     final conversations = ref.watch(conversationsProvider);
     final selected = ref.watch(selectedConversationProvider);
 
+    // 性能（A/B-1）：条目展示文案在 build 阶段预计算一次，itemBuilder 只读
+    // 现成字段。原先每个条目在 itemBuilder 里要跑两轮正则清洗
+    // （conversationDisplayTitle/Summary）加一次时间格式化，惯性滚动帧里
+    // 集中构建多个条目时会抬升 UI 线程单帧耗时（真机 Profile / 120Hz 实测：
+    // 惯性阶段 UI 帧 p95 11.96ms、峰值 64ms，慢速拖动仅 1.9ms）。
+    final rows =
+        <({Conversation conversation, String title, String subtitle})>[
+      for (final conversation in conversations)
+        (
+          conversation: conversation,
+          title: conversationDisplayTitle(conversation.title),
+          subtitle: '${_formatTime(conversation.updatedAt)}\n'
+              '${conversationDisplaySummary(conversation.lastMessage)}',
+        ),
+    ];
+
     return Drawer(
       width: MediaQuery.of(context).size.width * 0.82,
       child: SafeArea(
@@ -53,9 +69,10 @@ class ChatSessionDrawer extends ConsumerWidget {
               child: conversations.isEmpty
                   ? _buildEmptyGuide(context)
                   : ListView.builder(
-                      itemCount: conversations.length,
+                      itemCount: rows.length,
                       itemBuilder: (context, index) {
-                        final conversation = conversations[index];
+                        final row = rows[index];
+                        final conversation = row.conversation;
                         final isSelected = selected?.id == conversation.id;
                         // 长按弹出操作菜单；GestureDetector 仅拦截长按/次级
                         // 手势，不影响点选切换会话。
@@ -78,13 +95,12 @@ class ChatSessionDrawer extends ConsumerWidget {
                                     : null,
                               ),
                               title: Text(
-                                conversationDisplayTitle(conversation.title),
+                                row.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                               subtitle: Text(
-                                '${_formatTime(conversation.updatedAt)}\n'
-                                '${conversationDisplaySummary(conversation.lastMessage)}',
+                                row.subtitle,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                               ),
