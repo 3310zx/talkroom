@@ -10,6 +10,8 @@ import '../../core/utils.dart';
 import '../../data/preset_providers.dart';
 import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/api_config.dart';
+import '../../services/provider_balance_service.dart';
+import '../widgets/provider_brand_icon.dart';
 
 /// API 服务商配置详情页（参考 UI 设计图二）。
 ///
@@ -47,6 +49,9 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
   bool _saving = false;
   bool _checking = false;
   bool _fetching = false;
+  bool _loadingBalance = false;
+  ProviderBalance? _balance;
+  final ProviderBalanceService _balanceService = ProviderBalanceService();
 
   /// R22：是否收藏（收藏项在配置列表顶部展示，便于快速切换）。
   bool _favorite = false;
@@ -69,13 +74,35 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
     _loadExistingKey(existing);
   }
 
-  /// 编辑模式读取安全存储中的已有密钥（密文显示，留空则保持原值）。
+  /// 编辑模式读取安全存储中的已有密钥（密文显示，留空则保持原值），并自动查询实时余额。
   Future<void> _loadExistingKey(ApiConfig? existing) async {
-    if (existing == null || existing.apiKeyRef.isEmpty) return;
+    if (existing == null || existing.apiKeyRef.isEmpty) {
+      if (existing != null) _queryBalance();
+      return;
+    }
     final key = await ApiKeyStore.read(existing.apiKeyRef);
-    if (!mounted || key == null || key.isEmpty) return;
-    _apiKeyController.text = key;
+    if (!mounted) return;
+    if (key != null && key.isNotEmpty) {
+      _apiKeyController.text = key;
+    }
     setState(() {});
+    _queryBalance();
+  }
+
+  Future<void> _queryBalance() async {
+    final url = _baseUrlController.text.trim();
+    if (url.isEmpty) return;
+    setState(() => _loadingBalance = true);
+    try {
+      final result = await _balanceService.fetchBalance(
+        baseUrl: url,
+        apiKey: _apiKeyController.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() => _balance = result);
+    } finally {
+      if (mounted) setState(() => _loadingBalance = false);
+    }
   }
 
   @override
@@ -89,7 +116,7 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
+      appBar: AppBar(title: Text(_isEdit ? '编辑服务商' : '添加服务商')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
@@ -106,7 +133,9 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
           const SizedBox(height: 16),
           _sectionLabel(context, 'API 密钥'),
           _buildApiKeyRow(context),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          _buildBalanceCard(context),
+          const SizedBox(height: 12),
           // R22：收藏开关，收藏项在列表顶部展示便于快速切换。
           SwitchListTile(
             title: const Text('收藏此服务商'),
@@ -146,11 +175,18 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
     );
   }
 
-  /// 大标题：服务商名 + 外链图标 + 编辑名称铅笔。
+  /// 大标题：原厂图标 + 服务商名 + 外链图标 + 编辑名称铅笔。
   Widget _buildHeader(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Row(
       children: [
+        ProviderBrandIcon(
+          name: _name,
+          baseUrl: _baseUrlController.text.trim(),
+          iconKey: widget.preset?.iconKey,
+          size: 40,
+        ),
+        const SizedBox(width: 12),
         Expanded(
           child: Text(
             _name.isEmpty ? '新服务商' : _name,
@@ -221,6 +257,93 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
           child: Text(_checking ? '检查中…' : '检查'),
         ),
       ],
+    );
+  }
+
+  /// 实时余额卡片：DeepSeek / SiliconFlow / Kimi / OpenRouter 直查余额；其它支持跳转账单控制台。
+  Widget _buildBalanceCard(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final balance = _balance;
+    final consoleUrl =
+        balance?.consoleUrl ??
+            ProviderBalanceService.consoleUrlFor(_baseUrlController.text.trim());
+
+    final String titleText;
+    final String subtitleText;
+    final Color accent;
+    if (_loadingBalance) {
+      titleText = '正在查询余额…';
+      subtitleText = '正在请求服务商账单接口';
+      accent = colorScheme.onSurfaceVariant;
+    } else if (balance == null) {
+      titleText = '账户余额';
+      subtitleText = '点击右侧按钮实时查询（支持 DeepSeek / SiliconFlow / Kimi / OpenRouter）';
+      accent = colorScheme.onSurfaceVariant;
+    } else {
+      titleText = '账户余额：${balance.label}';
+      subtitleText = balance.detail ?? '';
+      accent = switch (balance.status) {
+        BalanceStatus.ok => const Color(0xFF07C160),
+        BalanceStatus.localFree => colorScheme.onSurfaceVariant,
+        BalanceStatus.unsupported => colorScheme.onSurfaceVariant,
+        BalanceStatus.missingKey => colorScheme.error,
+        BalanceStatus.error => colorScheme.error,
+      };
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(
+          children: [
+            Icon(Icons.account_balance_wallet_outlined, color: accent),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    titleText,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: balance?.status == BalanceStatus.ok
+                              ? accent
+                              : null,
+                        ),
+                  ),
+                  if (subtitleText.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (consoleUrl != null)
+              IconButton(
+                icon: const Icon(Icons.open_in_new, size: 18),
+                tooltip: '打开官方控制台',
+                onPressed: () => open_url.openExternalUrl(consoleUrl),
+              ),
+            IconButton(
+              icon: _loadingBalance
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh, size: 20),
+              tooltip: '刷新余额',
+              onPressed: _loadingBalance ? null : _queryBalance,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
