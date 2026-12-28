@@ -169,6 +169,7 @@ void main() {
         tester.element(find.byType(DesktopShell)),
       );
       expect(container.read(detailPanelVisibleProvider), isFalse);
+      expect(find.byKey(DesktopShell.detailPanelKey), findsNothing);
 
       // MD1：详情开关位于右上角溢出菜单内。
       await tester.tap(find.byTooltip('更多操作'));
@@ -176,6 +177,7 @@ void main() {
       await tester.tap(find.text('展开详情面板（⌘I）'));
       await tester.pumpAndSettle();
       expect(container.read(detailPanelVisibleProvider), isTrue);
+      expect(find.byKey(DesktopShell.detailPanelKey), findsOneWidget);
 
       // 菜单项文案随状态切换为「收起」。
       await tester.tap(find.byTooltip('更多操作'));
@@ -188,6 +190,7 @@ void main() {
       MenuCommandBus.fire(MenuAction.toggleDetailPanel);
       await tester.pump();
       expect(container.read(detailPanelVisibleProvider), isFalse);
+      expect(find.byKey(DesktopShell.detailPanelKey), findsNothing);
 
       debugDefaultTargetPlatformOverride = null;
       await disposeHome(tester);

@@ -9,6 +9,7 @@ import '../../application/providers/messages_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
+import '../../core/md1_tokens.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../domain/models/api_config.dart';
@@ -24,7 +25,17 @@ import 'conversation_param_page.dart';
 /// 数据解析逻辑与聊天页保持一致（API：会话绑定 > 首个启用 > 首个；
 /// 模型：会话绑定 > 配置第一个）。
 class ChatDetailPanel extends ConsumerWidget {
-  const ChatDetailPanel({super.key});
+  const ChatDetailPanel({
+    super.key,
+    this.embedded = false,
+    this.onClose,
+  });
+
+  /// 桌面外壳内嵌模式：不渲染外层 Scaffold/AppBar，改为紧凑面板头部。
+  final bool embedded;
+
+  /// 内嵌模式右上角收起回调。
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -36,17 +47,12 @@ class ChatDetailPanel extends ConsumerWidget {
     final api = _resolveApiConfig(apiConfigs, selected);
     final model = _resolveModel(api, selected);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('详情'),
-        centerTitle: true,
-      ),
-      body: SafeArea(
-        // v1.2.20：底部避让系统导航键 —— Android edge-to-edge 下
-        // MediaQuery.padding 为 0，改用 viewPadding 手动补偿，避免
-        // frequency_penalty 等参数行与「编辑会话参数」按钮被导航键遮挡。
-        bottom: false,
-        child: ListView(
+    final listContent = SafeArea(
+      // v1.2.20：底部避让系统导航键 —— Android edge-to-edge 下
+      // MediaQuery.padding 为 0，改用 viewPadding 手动补偿，避免
+      // frequency_penalty 等参数行与「编辑会话参数」按钮被导航键遮挡。
+      bottom: false,
+      child: ListView(
           padding: EdgeInsets.fromLTRB(
             0,
             8,
@@ -226,7 +232,9 @@ class ChatDetailPanel extends ConsumerWidget {
                         foregroundColor: theme.colorScheme.primary,
                         side: BorderSide(color: theme.colorScheme.primary),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(
+                            md1Enabled ? Md1Tokens.cornerRadius : 20,
+                          ),
                         ),
                       ),
                       icon: const Icon(Icons.tune),
@@ -257,7 +265,54 @@ class ChatDetailPanel extends ConsumerWidget {
             ],
           ],
         ),
+      );
+
+    if (embedded) {
+      return ColoredBox(
+        color: md1Enabled
+            ? Md1Tokens.cardPaperFor(theme.brightness)
+            : theme.colorScheme.surface,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: 40,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 16, right: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '会话详情',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (onClose != null)
+                      IconButton(
+                        tooltip: '收起详情面板（⌘I）',
+                        icon: const Icon(Icons.close, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onClose,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(child: listContent),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('详情'),
+        centerTitle: true,
       ),
+      body: listContent,
     );
   }
 

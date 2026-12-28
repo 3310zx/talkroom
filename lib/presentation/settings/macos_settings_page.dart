@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +12,7 @@ import '../../application/providers/memories_provider.dart';
 import '../../application/providers/prompt_templates_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../core/constants.dart';
+import '../../core/md1_tokens.dart';
 import '../../core/param_presets.dart';
 import '../../core/theme.dart';
 import '../../data/preset_providers.dart';
@@ -23,12 +23,13 @@ import '../../domain/models/memory_item.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/prompt_template.dart';
 import '../../services/context_compressor.dart';
-import '../../services/pkg_installer.dart';
 import '../../services/update_service.dart';
 import '../about/about_page.dart';
 import '../active_tasks/active_task_edit_page.dart';
 import '../active_tasks/active_task_log_page.dart';
 import '../api_config/api_config_detail_page.dart';
+import '../desktop/desktop_split_handle.dart';
+import '../desktop/macos_update_dialog.dart';
 import 'backup_section.dart';
 
 /// Talkroom macOS 桌面端设置页（左侧分类导航 + 右侧详情面板）。
@@ -69,6 +70,7 @@ enum _Section {
 class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
   _Section _selected = _Section.appearance;
   String _currentVersion = '…';
+  double _navWidth = 208.0;
 
   @override
   void initState() {
@@ -87,13 +89,16 @@ class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Row(
       children: [
-        // 左侧固定分类导航
+        // 左侧可调节分类导航
         Container(
-          width: 208,
-          color: colorScheme.surfaceContainerLow,
+          width: _navWidth,
+          color: md1Enabled
+              ? Md1Tokens.cardPaperFor(theme.brightness)
+              : colorScheme.surfaceContainerLow,
           child: SafeArea(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -124,9 +129,21 @@ class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
             ),
           ),
         ),
-        const VerticalDivider(width: 1),
+        DesktopSplitHandle(
+          onDragDelta: (dx) => setState(() {
+            _navWidth = (_navWidth + dx).clamp(176.0, 320.0).toDouble();
+          }),
+          onDoubleTap: () => setState(() => _navWidth = 208.0),
+        ),
         // 右侧详情面板
-        Expanded(child: _buildPanel(context)),
+        Expanded(
+          child: ColoredBox(
+            color: md1Enabled
+                ? Md1Tokens.paperFor(theme.brightness)
+                : colorScheme.surface,
+            child: _buildPanel(context),
+          ),
+        ),
       ],
     );
   }
@@ -134,13 +151,16 @@ class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
   Widget _navItem(BuildContext context, _Section section) {
     final selected = _selected == section;
     final colorScheme = Theme.of(context).colorScheme;
+    final radius = md1Enabled ? Md1Tokens.radius : BorderRadius.circular(8);
     return Material(
       color: selected
-          ? colorScheme.secondaryContainer.withValues(alpha: 0.55)
+          ? (md1Enabled
+              ? colorScheme.primary.withValues(alpha: 0.12)
+              : colorScheme.secondaryContainer.withValues(alpha: 0.55))
           : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: radius,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
         onTap: () => setState(() => _selected = section),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -150,7 +170,9 @@ class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
                 section.icon,
                 size: 19,
                 color: selected
-                    ? colorScheme.onSecondaryContainer
+                    ? (md1Enabled
+                        ? colorScheme.primary
+                        : colorScheme.onSecondaryContainer)
                     : colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 10),
@@ -164,7 +186,9 @@ class _MacosSettingsPageState extends ConsumerState<MacosSettingsPage> {
                     fontWeight:
                         selected ? FontWeight.w600 : FontWeight.w400,
                     color: selected
-                        ? colorScheme.onSecondaryContainer
+                        ? (md1Enabled
+                            ? colorScheme.primary
+                            : colorScheme.onSecondaryContainer)
                         : colorScheme.onSurface,
                   ),
                 ),
@@ -275,12 +299,18 @@ class _SettingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final radius = md1Enabled ? Md1Tokens.radius : BorderRadius.circular(10);
     return Material(
-      color: colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(10),
+      color: md1Enabled
+          ? Md1Tokens.cardPaperFor(theme.brightness)
+          : colorScheme.surfaceContainerLow,
+      elevation: md1Enabled ? Md1Tokens.cardElevation : 0,
+      shadowColor: Colors.black26,
+      borderRadius: radius,
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: radius,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
@@ -405,6 +435,84 @@ class _AppearancePanel extends ConsumerWidget {
                       : AppConstants.startupBehaviorNew,
                 );
               },
+            ),
+          ),
+          const SizedBox(height: 10),
+          _GroupTitle('桌面交互'),
+          _SettingRow(
+            icon: Icons.keyboard_return,
+            title: '发送消息快捷键',
+            subtitle: settings[AppConstants.settingDesktopSendShortcut] ==
+                    AppConstants.desktopSendByCmdEnter
+                ? '⌘Enter 发送，Enter 换行'
+                : 'Enter 发送，⇧Enter 换行',
+            trailing: SegmentedButton<String>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+              ),
+              segments: const [
+                ButtonSegment<String>(
+                  value: AppConstants.desktopSendByEnter,
+                  label: Text('Enter 发送'),
+                ),
+                ButtonSegment<String>(
+                  value: AppConstants.desktopSendByCmdEnter,
+                  label: Text('⌘Enter 发送'),
+                ),
+              ],
+              selected: {
+                settings[AppConstants.settingDesktopSendShortcut] ==
+                        AppConstants.desktopSendByCmdEnter
+                    ? AppConstants.desktopSendByCmdEnter
+                    : AppConstants.desktopSendByEnter,
+              },
+              onSelectionChanged: (selection) {
+                notifier.set(
+                  AppConstants.settingDesktopSendShortcut,
+                  selection.first,
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
+          _GroupTitle('系统集成'),
+          _SettingRow(
+            icon: Icons.dock_outlined,
+            title: '菜单栏常驻图标',
+            subtitle: '在屏幕右上角系统菜单栏显示快捷入口',
+            trailing: Switch(
+              value: settings[AppConstants.settingMacosMenuBarIcon] != '0',
+              onChanged: (v) => notifier.set(
+                AppConstants.settingMacosMenuBarIcon,
+                v ? '1' : '0',
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _SettingRow(
+            icon: Icons.keyboard_command_key,
+            title: '全局呼出快捷键（⌥Space）',
+            subtitle: '在任意应用中快速显示/隐藏 Talkroom 窗口并聚焦输入框',
+            trailing: Switch(
+              value: settings[AppConstants.settingMacosGlobalHotkey] != '0',
+              onChanged: (v) => notifier.set(
+                AppConstants.settingMacosGlobalHotkey,
+                v ? '1' : '0',
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _SettingRow(
+            icon: Icons.visibility_off_outlined,
+            title: '关闭窗口时驻留后台',
+            subtitle: '点击红色关闭按钮仅隐藏窗口，点击 Dock 图标可秒速恢复',
+            trailing: Switch(
+              value: settings[AppConstants.settingMacosCloseToBackground] != '0',
+              onChanged: (v) => notifier.set(
+                AppConstants.settingMacosCloseToBackground,
+                v ? '1' : '0',
+              ),
             ),
           ),
         ],
@@ -2897,127 +3005,10 @@ class _AboutPanelState extends ConsumerState<_AboutPanel> {
     if (_checking) return;
     setState(() => _checking = true);
     try {
-      final update = await UpdateService().fetchLatestRelease();
-      final current = await UpdateService.currentVersion();
-      if (!mounted) return;
-      if (UpdateService.compareVersions(update.version, current) > 0) {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: Text('发现新版本 ${update.version}'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (update.name.isNotEmpty && update.name != update.version)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        update.name,
-                        style: TextStyle(
-                          color: Theme.of(dialogContext)
-                              .colorScheme
-                              .onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  Text(update.body.isEmpty ? '暂无更新说明' : update.body),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('稍后'),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.of(dialogContext).pop();
-                  _launch(_releaseUrl);
-                },
-                child: const Text('前往 Releases 页'),
-              ),
-              // pkg 覆盖安装通道：应用内下载后直接拉起系统安装器；
-              // 未上传 pkg 资产时仅保留「前往 Releases 页」。
-              if (update.hasPkg)
-                FilledButton.icon(
-                  onPressed: () {
-                    Navigator.of(dialogContext).pop();
-                    _showPkgDownloadDialog(update);
-                  },
-                  icon: const Icon(Icons.system_update_alt),
-                  label: const Text('下载并安装'),
-                ),
-            ],
-          ),
-        );
-      } else {
-        _toast('当前已是最新版本 $current');
-      }
-    } on UpdateCheckException catch (e) {
-      if (!mounted) return;
-      if (e.type == UpdateCheckErrorType.rateLimited ||
-          e.type == UpdateCheckErrorType.forbidden) {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('检查更新暂时失败'),
-            content: Text(
-                '${e.message}\n\n你也可以前往 GitHub Releases 页查看最新版本。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('稍后'),
-              ),
-              FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(dialogContext).pop();
-                  _launch(_releaseUrl);
-                },
-                icon: const Icon(Icons.open_in_browser),
-                label: const Text('前往 Releases 页'),
-              ),
-            ],
-          ),
-        );
-      } else {
-        _toast(e.message.isEmpty ? '检查更新暂时失败，请稍后重试' : e.message);
-      }
-    } catch (_) {
-      if (!mounted) return;
-      _toast('检查更新暂时失败，请稍后重试');
+      await runMacosUpdateCheck(context);
     } finally {
       if (mounted) setState(() => _checking = false);
     }
-  }
-
-  /// 应用内下载 pkg 并拉起系统安装器。
-  ///
-  /// 下载完成后由 [_PkgDownloadDialog] 自动调用系统「安装器」覆盖安装；
-  /// 拉起失败时在该对话框内引导前往 Releases 页兜底。
-  Future<void> _showPkgDownloadDialog(UpdateInfo update) async {
-    final url = update.pkgUrl;
-    if (url == null || url.isEmpty) return;
-    final version =
-        update.version.startsWith('v') ? update.version : 'v${update.version}';
-    HapticFeedback.mediumImpact();
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _PkgDownloadDialog(
-        url: url,
-        fileName: 'talkroom_$version.pkg',
-        releaseUrl: _releaseUrl,
-      ),
-    );
-  }
-
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -3390,220 +3381,6 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
             ],
         ],
       ),
-    );
-  }
-}
-
-// ── pkg 更新下载对话框 ───────────────────────────────────────────
-
-/// macOS pkg 更新下载对话框：下载进度 → 自动拉起系统安装器 → 失败兜底。
-///
-/// pkg 由系统「安装器」覆盖安装到 `/Applications`，安装前由 pkg 的
-/// preinstall 脚本退出运行中的旧进程，因此无需用户先手动卸载或删除旧版。
-/// 拉起安装器失败时，对话框内保留「前往 Releases 页」入口作为兜底。
-class _PkgDownloadDialog extends StatefulWidget {
-  const _PkgDownloadDialog({
-    required this.url,
-    required this.fileName,
-    required this.releaseUrl,
-  });
-
-  final String url;
-  final String fileName;
-  final String releaseUrl;
-
-  @override
-  State<_PkgDownloadDialog> createState() => _PkgDownloadDialogState();
-}
-
-class _PkgDownloadDialogState extends State<_PkgDownloadDialog> {
-  CancelToken? _cancelToken;
-  bool _downloading = true;
-  bool _launching = false;
-  int _received = 0;
-  int? _total;
-  String? _error;
-  String? _pkgPath;
-
-  @override
-  void initState() {
-    super.initState();
-    _start();
-  }
-
-  Future<void> _start() async {
-    setState(() {
-      _downloading = true;
-      _launching = false;
-      _error = null;
-      _received = 0;
-      _total = null;
-      _pkgPath = null;
-    });
-    _cancelToken = CancelToken();
-    try {
-      final path = await PkgDownloader().downloadPkg(
-        url: widget.url,
-        fileName: widget.fileName,
-        onProgress: (received, total) {
-          if (!mounted) return;
-          setState(() {
-            _received = received;
-            _total = total;
-          });
-        },
-        cancelToken: _cancelToken,
-      );
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _pkgPath = path;
-      });
-      await _install();
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.cancel) {
-        if (mounted) Navigator.of(context).pop();
-        return;
-      }
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _error = '下载失败：${e.message ?? '网络异常'}';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _error = '下载失败：$e';
-      });
-    }
-  }
-
-  /// 拉起系统安装器；成功则关闭对话框并提示，失败则在对话框内提示。
-  Future<void> _install() async {
-    final path = _pkgPath;
-    if (path == null) return;
-    setState(() => _launching = true);
-    final ok = await PkgInstaller.install(path);
-    if (!mounted) return;
-    if (ok) {
-      HapticFeedback.mediumImpact();
-      final messenger = ScaffoldMessenger.of(context);
-      Navigator.of(context).pop();
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('已打开系统安装器，请按提示完成覆盖安装')),
-        );
-      return;
-    }
-    setState(() {
-      _launching = false;
-      _error = '未能打开系统安装器。安装包已保存到：\n$path\n'
-          '可手动双击该 pkg 安装，或前往 Releases 页重新下载。';
-    });
-  }
-
-  Future<void> _openRelease() async {
-    try {
-      await launchUrl(
-        Uri.parse(widget.releaseUrl),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {
-      // 打不开链接时静默失败，桌面端一般由系统浏览器接管。
-    }
-  }
-
-  String _fmtMb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final progress = _total == null || _total == 0
-        ? 0.0
-        : (_received / _total!).clamp(0.0, 1.0).toDouble();
-
-    return AlertDialog(
-      title: const Text('下载并安装更新'),
-      content: SizedBox(
-        width: 340,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_downloading) ...[
-              LinearProgressIndicator(value: progress),
-              const SizedBox(height: 12),
-              Text(
-                _total != null
-                    ? '${_fmtMb(_received)} / ${_fmtMb(_total!)}'
-                        '（${(progress * 100).toStringAsFixed(0)}%）'
-                    : _fmtMb(_received),
-                style: theme.textTheme.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '下载完成后将自动打开系统安装器，覆盖安装 Talkroom',
-                style: theme.textTheme.bodySmall,
-                textAlign: TextAlign.center,
-              ),
-            ] else if (_launching) ...[
-              const SizedBox(height: 8),
-              const Center(
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '正在打开系统安装器…',
-                style: theme.textTheme.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-            ] else ...[
-              Icon(Icons.error_outline,
-                  color: theme.colorScheme.error, size: 36),
-              const SizedBox(height: 12),
-              Text(
-                _error ?? '安装包处理失败',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium,
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: _downloading
-          ? [
-              TextButton(
-                onPressed: () => _cancelToken?.cancel(),
-                child: const Text('取消'),
-              ),
-            ]
-          : _launching
-              ? null
-              : [
-                  TextButton(
-                    onPressed: _start,
-                    child: const Text('重新下载'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: _pkgPath == null ? null : _install,
-                    icon: const Icon(Icons.system_update_alt),
-                    label: const Text('重试安装'),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _openRelease();
-                    },
-                    child: const Text('前往 Releases 页'),
-                  ),
-                ],
     );
   }
 }

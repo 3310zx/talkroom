@@ -11,6 +11,9 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/md1_tokens.dart';
+import '../../core/platform.dart';
+import '../../core/theme.dart';
 import '../../domain/models/message.dart';
 import 'image_preview_page.dart';
 
@@ -115,22 +118,34 @@ class MessageBubble extends StatelessWidget {
             isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          GestureDetector(
-            onLongPress: () {
-              HapticFeedback.heavyImpact();
-              _showActionMenu(context);
-            },
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              constraints: const BoxConstraints(maxWidth: 560),
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                border: isError
-                    ? Border.all(color: theme.colorScheme.error, width: 1)
-                    : null,
-                borderRadius: BorderRadius.circular(8),
-              ),
+          _DesktopBubbleShell(
+            isUser: isUser,
+            isStreaming: isStreaming,
+            onCopy: () => _copyContent(context),
+            onQuote: onQuote,
+            onRetryOrRegenerate:
+                (status == 'error' || status == 'stopped') ? onRetry : onRegenerate,
+            onSecondaryTap: (globalPos) =>
+                _showDesktopContextMenu(context, globalPos),
+            child: GestureDetector(
+              onLongPress: () {
+                HapticFeedback.heavyImpact();
+                _showActionMenu(context);
+              },
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                constraints: const BoxConstraints(maxWidth: 560),
+                decoration: BoxDecoration(
+                  color: bubbleColor,
+                  border: isError
+                      ? Border.all(color: theme.colorScheme.error, width: 1)
+                      : null,
+                  borderRadius: BorderRadius.circular(
+                    md1Enabled ? Md1Tokens.cornerRadius + 2 : 8,
+                  ),
+                ),
               child: DefaultTextStyle(
                 style: theme.textTheme.bodyLarge!.copyWith(color: fgColor),
                 child: Column(
@@ -245,6 +260,7 @@ class MessageBubble extends StatelessWidget {
                   ],
                 ),
               ),
+            ),
             ),
           ),
           // 消息操作工具栏（R11）：气泡下方图标栏，复制 / 点赞 / 不喜欢 /
@@ -408,6 +424,127 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _showDesktopContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+  ) async {
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final isFailed = status == 'error' || status == 'stopped';
+    final entries = <PopupMenuEntry<VoidCallback>>[
+      PopupMenuItem<VoidCallback>(
+        value: () => _copyContent(context),
+        child: const ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.copy, size: 18),
+          title: Text('复制'),
+        ),
+      ),
+      if (onQuote != null)
+        PopupMenuItem<VoidCallback>(
+          value: onQuote,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.format_quote, size: 18),
+            title: Text('引用'),
+          ),
+        ),
+      if (isFailed && onRetry != null)
+        PopupMenuItem<VoidCallback>(
+          value: onRetry,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.refresh, size: 18),
+            title: Text('重试'),
+          ),
+        )
+      else if (onRegenerate != null)
+        PopupMenuItem<VoidCallback>(
+          value: onRegenerate,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.refresh, size: 18),
+            title: Text('重新生成'),
+          ),
+        ),
+      if (onEdit != null)
+        PopupMenuItem<VoidCallback>(
+          value: onEdit,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.edit_outlined, size: 18),
+            title: Text('编辑并重发'),
+          ),
+        ),
+      if (onSaveToMemory != null)
+        PopupMenuItem<VoidCallback>(
+          value: onSaveToMemory,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.bookmark_add_outlined, size: 18),
+            title: Text('保存到记忆库'),
+          ),
+        ),
+      if (onVariantReply != null) ...[
+        const PopupMenuDivider(),
+        PopupMenuItem<VoidCallback>(
+          value: () => onVariantReply!('请更详尽地回答上一个问题，展开关键细节与背景。'),
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.notes, size: 18),
+            title: Text('更详尽地回答'),
+          ),
+        ),
+        PopupMenuItem<VoidCallback>(
+          value: () => onVariantReply!('请更简洁地回答上一个问题，直击要点。'),
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.short_text, size: 18),
+            title: Text('更简洁地回答'),
+          ),
+        ),
+      ],
+      if (onDelete != null) ...[
+        const PopupMenuDivider(),
+        PopupMenuItem<VoidCallback>(
+          value: onDelete,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              Icons.delete_outline,
+              size: 18,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            title: Text(
+              '删除',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ),
+      ],
+    ];
+
+    final chosen = await showMenu<VoidCallback>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: entries,
+    );
+    chosen?.call();
   }
 
   Future<void> _copyContent(BuildContext context) async {
@@ -1521,6 +1658,108 @@ class _MathBuilder extends MarkdownElementBuilder {
         textStyle: TextStyle(
           fontSize: inline ? 14 : 16,
           color: fgColor,
+        ),
+      ),
+    );
+  }
+}
+
+/// macOS 桌面端消息气泡交互包装器：保持 [MessageBubble] 自身为 StatelessWidget，
+/// 在 macOS 下提供鼠标右键位置上下文菜单（`onSecondaryTapUp`）与悬停右上角快捷胶囊。
+class _DesktopBubbleShell extends StatefulWidget {
+  const _DesktopBubbleShell({
+    required this.isUser,
+    required this.isStreaming,
+    required this.onCopy,
+    required this.onSecondaryTap,
+    required this.child,
+    this.onQuote,
+    this.onRetryOrRegenerate,
+  });
+
+  final bool isUser;
+  final bool isStreaming;
+  final VoidCallback onCopy;
+  final VoidCallback? onQuote;
+  final VoidCallback? onRetryOrRegenerate;
+  final ValueChanged<Offset> onSecondaryTap;
+  final Widget child;
+
+  @override
+  State<_DesktopBubbleShell> createState() => _DesktopBubbleShellState();
+}
+
+class _DesktopBubbleShellState extends State<_DesktopBubbleShell> {
+  bool _hovering = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!AppPlatform.isMacOS) return widget.child;
+    final theme = Theme.of(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: GestureDetector(
+        onSecondaryTapUp: (details) =>
+            widget.onSecondaryTap(details.globalPosition),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            widget.child,
+            if (_hovering && !widget.isStreaming)
+              Positioned(
+                top: -6,
+                right: widget.isUser ? null : 14,
+                left: widget.isUser ? 14 : null,
+                child: Material(
+                  elevation: md1Enabled ? Md1Tokens.cardElevation : 1,
+                  color: md1Enabled
+                      ? Md1Tokens.cardPaperFor(theme.brightness)
+                      : theme.colorScheme.surface,
+                  borderRadius:
+                      md1Enabled ? Md1Tokens.radius : BorderRadius.circular(6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _miniBtn(
+                        tooltip: '复制',
+                        icon: Icons.copy_outlined,
+                        onTap: widget.onCopy,
+                      ),
+                      if (widget.onQuote != null)
+                        _miniBtn(
+                          tooltip: '引用',
+                          icon: Icons.format_quote,
+                          onTap: widget.onQuote!,
+                        ),
+                      if (widget.onRetryOrRegenerate != null)
+                        _miniBtn(
+                          tooltip: '重新生成',
+                          icon: Icons.refresh,
+                          onTap: widget.onRetryOrRegenerate!,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniBtn({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      child: Tooltip(
+        message: tooltip,
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Icon(icon, size: 14),
         ),
       ),
     );

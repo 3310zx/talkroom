@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers/conversations_provider.dart';
 import '../../application/providers/messages_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
+import '../../core/macos_window.dart';
+import '../../core/md1_tokens.dart';
+import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../domain/models/conversation.dart';
 import '../search/global_search_page.dart';
@@ -79,6 +82,20 @@ List<DesktopSidebarGroup> groupConversationsByTime(
   return groups;
 }
 
+/// 按侧栏视觉顺序展平可见会话列表（供键盘上下切换与 ⌘1..9 快捷定位使用）。
+List<Conversation> orderedSidebarConversations(
+  List<Conversation> conversations, {
+  DateTime? now,
+}) {
+  final groups = groupConversationsByTime(
+    conversations,
+    now: now ?? DateTime.now(),
+  );
+  return <Conversation>[
+    for (final g in groups) ...g.conversations,
+  ];
+}
+
 /// macOS 原生形态侧栏（P1-A 结构分离 / P2 原生玻璃）。
 ///
 /// 顶部：搜索入口 + 新建会话；中部：按时间分组的会话列表；
@@ -117,6 +134,8 @@ class DesktopSidebar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
+    final winState = ref.watch(macosWindowStateProvider);
+    final currentWidth = ref.watch(desktopSidebarWidthProvider);
     final conversations = ref.watch(conversationsProvider);
     final selected = ref.watch(selectedConversationProvider);
     final groups = groupConversationsByTime(
@@ -126,7 +145,7 @@ class DesktopSidebar extends ConsumerWidget {
 
     return SizedBox(
       key: sidebarKey,
-      width: width,
+      width: currentWidth,
       // P2：原生玻璃材质区域 —— 玻璃可用时透明透出窗口底层材质，
       // 不可用时回退为 surfaceContainerLow 纯色。
       child: DesktopGlassSurface(
@@ -134,6 +153,10 @@ class DesktopSidebar extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (winState.effectiveTopInset > 0)
+              MacosWindowDragArea(
+                child: SizedBox(height: winState.effectiveTopInset),
+              ),
             _buildHeader(context, ref),
             const Divider(height: 1),
             Expanded(
@@ -168,6 +191,8 @@ class DesktopSidebar extends ConsumerWidget {
 
   Widget _buildHeader(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
+    final radius =
+        md1Enabled ? Md1Tokens.radius : BorderRadius.circular(8);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       child: Row(
@@ -177,9 +202,9 @@ class DesktopSidebar extends ConsumerWidget {
               color: colorScheme.surfaceContainerHighest.withValues(
                 alpha: 0.55,
               ),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: radius,
               child: InkWell(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: radius,
                 // P3：悬停高亮（深浅色均可见），光标提示可点击。
                 hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
                 focusColor: colorScheme.onSurface.withValues(alpha: 0.08),

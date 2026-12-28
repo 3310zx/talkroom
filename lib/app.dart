@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +8,8 @@ import 'application/providers/ui_state_provider.dart';
 import 'core/accessibility.dart';
 import 'core/constants.dart';
 import 'core/glass.dart';
+import 'core/macos_desktop_input.dart';
+import 'core/macos_window.dart';
 import 'core/platform.dart';
 import 'core/theme.dart';
 import 'presentation/home_page.dart';
@@ -33,16 +33,35 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
   @override
   void initState() {
     super.initState();
+    AppAccessibility.changeNotifier.addListener(_onAccessibilityChanged);
     // 读取系统辅助功能偏好（增加对比度/降低透明度）+ 窗口底层原生材质类型
     // （macOS 26+ Liquid Glass / 12–15 NSVisualEffectView）；macOS 专属，
     // 异步读取不阻塞启动，两者都只影响「玻璃区域」的呈现方式。
-    Future.wait([AppAccessibility.load(), AppGlass.load()]).then((_) {
+    Future.wait([
+      AppAccessibility.load(),
+      AppGlass.load(),
+      MacosWindowService.initialize(),
+    ]).then((_) {
       if (!mounted) return;
       // 材质可用性受「降低透明度」约束，统一落到 provider 供侧栏/工具栏消费。
       ref.read(desktopGlassKindProvider.notifier).state =
           AppGlass.effectiveKind;
+      ref.read(macosWindowStateProvider.notifier).state =
+          MacosWindowService.stateNotifier.value;
       setState(() {});
     });
+  }
+
+  void _onAccessibilityChanged() {
+    if (!mounted) return;
+    ref.read(desktopGlassKindProvider.notifier).state = AppGlass.effectiveKind;
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    AppAccessibility.changeNotifier.removeListener(_onAccessibilityChanged);
+    super.dispose();
   }
 
   @override
@@ -59,7 +78,11 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
     );
     final seed = (seedMode == AppSeedMode.custom && customSeed != null)
         ? customSeed
-        : AppTheme.brandGreen;
+        : (seedMode == AppSeedMode.monet &&
+                AppPlatform.isMacOS &&
+                AppAccessibility.accentColor != null)
+            ? AppAccessibility.accentColor!
+            : AppTheme.brandGreen;
 
     final app = DynamicColorBuilder(
       builder: (dynamicLight, dynamicDark) {
@@ -129,14 +152,21 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
             ),
             onSelected: () => MenuCommandBus.fire(MenuAction.checkUpdate),
           ),
-          PlatformMenuItem(
-            label: '退出 ${AppConstants.appName}',
-            shortcut: const SingleActivator(
-              LogicalKeyboardKey.keyQ,
-              meta: true,
+          if (PlatformProvidedMenuItem.hasMenu(
+            PlatformProvidedMenuItemType.quit,
+          ))
+            const PlatformProvidedMenuItem(
+              type: PlatformProvidedMenuItemType.quit,
+            )
+          else
+            PlatformMenuItem(
+              label: '退出 ${AppConstants.appName}',
+              shortcut: const SingleActivator(
+                LogicalKeyboardKey.keyQ,
+                meta: true,
+              ),
+              onSelected: () => SystemNavigator.pop(),
             ),
-            onSelected: () => exit(0),
-          ),
         ],
       ),
       PlatformMenu(
@@ -204,6 +234,23 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
             onSelected: () =>
                 MenuCommandBus.fire(MenuAction.clearContextSummary),
           ),
+          PlatformMenuItem(
+            label: '上一个会话',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.bracketLeft,
+              meta: true,
+            ),
+            onSelected: () =>
+                MenuCommandBus.fire(MenuAction.previousConversation),
+          ),
+          PlatformMenuItem(
+            label: '下一个会话',
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.bracketRight,
+              meta: true,
+            ),
+            onSelected: () => MenuCommandBus.fire(MenuAction.nextConversation),
+          ),
         ],
       ),
       // P3：视图菜单（侧栏 / 详情面板 / 搜索）。
@@ -246,6 +293,8 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               LogicalKeyboardKey.keyZ,
               meta: true,
             ),
+            onSelected: () =>
+                _dispatchFocusedIntent(const UndoTextIntent(SelectionChangedCause.keyboard)),
           ),
           PlatformMenuItem(
             label: '重做',
@@ -254,12 +303,17 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               meta: true,
               shift: true,
             ),
+            onSelected: () =>
+                _dispatchFocusedIntent(const RedoTextIntent(SelectionChangedCause.keyboard)),
           ),
           PlatformMenuItem(
             label: '剪切',
             shortcut: const SingleActivator(
               LogicalKeyboardKey.keyX,
               meta: true,
+            ),
+            onSelected: () => _dispatchFocusedIntent(
+              CopySelectionTextIntent.cut(SelectionChangedCause.keyboard),
             ),
           ),
           PlatformMenuItem(
@@ -268,6 +322,8 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               LogicalKeyboardKey.keyC,
               meta: true,
             ),
+            onSelected: () =>
+                _dispatchFocusedIntent(CopySelectionTextIntent.copy),
           ),
           PlatformMenuItem(
             label: '粘贴',
@@ -275,6 +331,7 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               LogicalKeyboardKey.keyV,
               meta: true,
             ),
+            onSelected: _handleMenuPaste,
           ),
           PlatformMenuItem(
             label: '全选',
@@ -282,9 +339,27 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
               LogicalKeyboardKey.keyA,
               meta: true,
             ),
+            onSelected: () => _dispatchFocusedIntent(
+              const SelectAllTextIntent(SelectionChangedCause.keyboard),
+            ),
           ),
         ],
       ),
     ];
+  }
+
+  void _dispatchFocusedIntent(Intent intent) {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return;
+    Actions.maybeInvoke(focusContext, intent);
+  }
+
+  Future<void> _handleMenuPaste() async {
+    if (await DesktopPasteInterceptor.tryHandlePaste()) {
+      return;
+    }
+    _dispatchFocusedIntent(
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+    );
   }
 }

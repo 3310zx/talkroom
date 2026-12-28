@@ -19,6 +19,7 @@ import '../../application/providers/settings_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
 import '../../core/file_io.dart' as file_io;
+import '../../core/macos_desktop_input.dart';
 import '../../core/md1_tokens.dart';
 import '../../core/platform.dart';
 import '../../core/theme.dart';
@@ -136,6 +137,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       AutoCompressionCircuitBreaker();
 
   final TextEditingController _inputController = TextEditingController();
+  late final FocusNode _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _messageKeys = {};
 
@@ -199,6 +201,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     // 本页（embedded 模式）只负责实现与注册回调。
     if (AppPlatform.isMacOS) {
       DesktopChatActionBus.register(_handleDesktopAction);
+      MacosDesktopInputService.registerDropHandler(_attachFilesFromPaths);
+      DesktopPasteInterceptor.onPaste = _handleDesktopPaste;
     }
   }
 
@@ -207,10 +211,15 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     // P3：注销桌面端动作回调，避免外壳在页面销毁后触发已释放的 State。
     if (AppPlatform.isMacOS) {
       DesktopChatActionBus.unregister(_handleDesktopAction);
+      MacosDesktopInputService.unregisterDropHandler(_attachFilesFromPaths);
+      if (identical(DesktopPasteInterceptor.onPaste, _handleDesktopPaste)) {
+        DesktopPasteInterceptor.onPaste = null;
+      }
     }
     // H1：主动取消进行中的流式请求，避免 dispose 后回调触发 setState。
     _cancelToken?.cancel();
     _cancelToken = null;
+    _inputFocusNode.dispose();
     _inputController.dispose();
     _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
@@ -429,6 +438,46 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                               _buildMessageItem(context, index),
                         ),
                 ),
+                if (AppPlatform.isMacOS)
+                  ValueListenableBuilder<bool>(
+                    valueListenable: MacosDesktopInputService.draggingNotifier,
+                    builder: (context, dragging, _) {
+                      if (!dragging) return const SizedBox.shrink();
+                      final cs = Theme.of(context).colorScheme;
+                      return Positioned.fill(
+                        child: IgnorePointer(
+                          child: Container(
+                            margin: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer.withValues(alpha: 0.35),
+                              border: Border.all(color: cs.primary, width: 2),
+                              borderRadius: BorderRadius.circular(
+                                md1Enabled ? Md1Tokens.cornerRadius : 12,
+                              ),
+                            ),
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.file_upload_outlined,
+                                      size: 48, color: cs.primary),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    '松开以添加图片或文件附件',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: cs.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
               ],
             ),
           ),
@@ -590,6 +639,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   /// 未选中会话时给出中文提示，不抛异常。
   void _handleDesktopAction(DesktopChatAction action) {
     if (!mounted) return;
+    if (action == DesktopChatAction.focusInput) {
+      _inputFocusNode.requestFocus();
+      return;
+    }
     final selected = ref.read(selectedConversationProvider);
     if (selected == null) {
       _showSnack('请先在左侧选择一个会话');
@@ -606,6 +659,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         _showContextSummary(selected);
       case DesktopChatAction.clearContextSummary:
         _clearContextSummary(selected);
+      case DesktopChatAction.focusInput:
+        _inputFocusNode.requestFocus();
     }
   }
 
@@ -1168,6 +1223,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                   Expanded(
                     child: TextField(
                       controller: _inputController,
+                      focusNode: _inputFocusNode,
                       // R6 多行输入：自动增高，最大约 6 行，发送后重置高度。
                       minLines: 1,
                       maxLines: 6,
@@ -1175,9 +1231,15 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                       onSubmitted: (_) {
                         if (!_isSending) _send();
                       },
-                      decoration: const InputDecoration(
-                        hintText: '输入消息…',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        hintText: AppPlatform.isMacOS
+                            ? (ref.watch(settingsProvider)[AppConstants
+                                        .settingDesktopSendShortcut] ==
+                                    AppConstants.desktopSendByCmdEnter
+                                ? '输入消息…（⌘Enter 发送）'
+                                : '输入消息…（Enter 发送，⇧Enter 换行）')
+                            : '输入消息…',
+                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1217,6 +1279,46 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         ),
       ),
     );
+  }
+
+  /// macOS 桌面端输入框键盘快捷键处理（Enter / ⇧Enter / ⌘Enter）。
+  ///
+  /// 严格保护输入法候选词组合态（composing）：拼音/日文候选上屏期间的回车绝不误触发发送。
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (!AppPlatform.isMacOS) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final composing = _inputController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+
+    final key = event.logicalKey;
+    final isEnter =
+        key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+
+    final kb = HardwareKeyboard.instance;
+    final byCmdEnter = ref.read(settingsProvider)[
+            AppConstants.settingDesktopSendShortcut] ==
+        AppConstants.desktopSendByCmdEnter;
+
+    if (byCmdEnter) {
+      if (kb.isMetaPressed && !kb.isShiftPressed && !kb.isAltPressed) {
+        if (!_isSending) _send();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    } else {
+      // 默认 Enter 发送，⇧Enter / ⌥Enter / ⌃Enter 保留给多行换行。
+      if (!kb.isShiftPressed &&
+          !kb.isAltPressed &&
+          !kb.isControlPressed &&
+          !kb.isMetaPressed) {
+        if (!_isSending) _send();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
   }
 
   /// 发送消息：自动建会话 → 用户消息落库 → 流式请求 → 三态落库。
@@ -1838,6 +1940,103 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text('选择文件失败：$e')));
       }
+    }
+  }
+
+  /// macOS 桌面端 `⌘V` 粘贴拦截：优先读取剪贴板中的文件或纯截屏位图。
+  Future<bool> _handleDesktopPaste() async {
+    if (!mounted) return false;
+    final paths = await MacosDesktopInputService.readClipboardAttachmentPaths();
+    if (paths.isEmpty) return false;
+    await _attachFilesFromPaths(paths);
+    return true;
+  }
+
+  /// 从本地文件路径批量附加图片或文档（供 Finder 拖拽与剪贴板直粘共用）。
+  Future<void> _attachFilesFromPaths(List<String> paths) async {
+    if (!mounted || paths.isEmpty) return;
+    int added = 0;
+    for (final path in paths) {
+      try {
+        final name = path.split(Platform.pathSeparator).last;
+        if (name.isEmpty) continue;
+        final size = await file_io.fileLength(path);
+        final sizeError = ChatPage.checkAttachmentSize(size);
+        if (sizeError != null) {
+          _showSnack(sizeError);
+          continue;
+        }
+        final data = await file_io.readFileBytes(path);
+        if (!mounted) continue;
+        final ext =
+            name.contains('.') ? name.split('.').last.toLowerCase() : '';
+        const imageExts = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'};
+        if (imageExts.contains(ext)) {
+          setState(() {
+            _pendingAttachments.add(MessageAttachment(
+              type: 'image',
+              name: name,
+              mimeType: 'image/${_imageExtToMime(name)}',
+              sizeBytes: data.length,
+              dataBase64: base64Encode(data),
+            ));
+          });
+          added++;
+          continue;
+        }
+        String? preview;
+        const textExts = {
+          'txt',
+          'md',
+          'json',
+          'yaml',
+          'yml',
+          'csv',
+          'log',
+          'xml',
+          'py',
+          'dart',
+          'js',
+          'ts',
+          'java',
+          'c',
+          'cpp',
+          'html',
+          'sql',
+        };
+        if (textExts.contains(ext) && size < 512 * 1024) {
+          try {
+            final decoded = utf8.decode(data, allowMalformed: true);
+            preview = decoded.trim().replaceAll(RegExp(r'\s+'), ' ');
+            if (preview.length > 120) preview = preview.substring(0, 120);
+          } catch (_) {
+            preview = null;
+          }
+        }
+        final attachment = MessageAttachment(
+          type: 'file',
+          name: name,
+          mimeType: ext.isNotEmpty
+              ? 'application/$ext'
+              : 'application/octet-stream',
+          sizeBytes: size,
+          dataBase64: base64Encode(data),
+          textPreview: preview,
+          parseStatus: AttachmentParser.isParsableName(name) ? 'parsing' : 'none',
+        );
+        setState(() {
+          _pendingAttachments.add(attachment);
+        });
+        added++;
+        if (attachment.parseStatus == 'parsing') {
+          _parsePendingAttachment(attachment, path);
+        }
+      } catch (e) {
+        _showSnack('添加附件失败：$e');
+      }
+    }
+    if (added > 0 && mounted) {
+      _inputFocusNode.requestFocus();
     }
   }
 

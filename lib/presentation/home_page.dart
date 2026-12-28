@@ -12,13 +12,16 @@ import '../application/providers/settings_provider.dart';
 import '../application/providers/sync_provider.dart';
 import '../application/providers/ui_state_provider.dart';
 import '../core/constants.dart';
+import '../core/macos_system_service.dart';
 import '../core/platform.dart';
+import '../core/utils.dart';
 import '../services/update_service.dart';
 import 'about/about_page.dart';
 import 'chat/chat_detail_panel.dart';
 import 'chat/chat_page.dart';
 import 'desktop/desktop_chat_actions.dart';
 import 'desktop/desktop_shell.dart';
+import 'desktop/macos_update_dialog.dart';
 import 'menu_commands.dart';
 import 'session_list/session_list_page.dart';
 import 'settings/settings_page.dart';
@@ -91,6 +94,15 @@ class _HomePageState extends ConsumerState<HomePage> {
         _toggleDetailPanelFromMenu,
       );
       MenuCommandBus.register(MenuAction.searchChats, _openSearchFromMenu);
+      MenuCommandBus.register(
+        MenuAction.previousConversation,
+        () => _desktopShellKey.currentState?.selectRelativeConversation(-1),
+      );
+      MenuCommandBus.register(
+        MenuAction.nextConversation,
+        () => _desktopShellKey.currentState?.selectRelativeConversation(1),
+      );
+      MacosSystemService.registerActionHandler(_handleMacosSystemAction);
     }
     Future<void>(() async {
       try {
@@ -192,6 +204,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       MenuCommandBus.unregister(MenuAction.toggleSidebar);
       MenuCommandBus.unregister(MenuAction.toggleDetailPanel);
       MenuCommandBus.unregister(MenuAction.searchChats);
+      MenuCommandBus.unregister(MenuAction.previousConversation);
+      MenuCommandBus.unregister(MenuAction.nextConversation);
+      MacosSystemService.unregisterActionHandler(_handleMacosSystemAction);
     }
     super.dispose();
   }
@@ -256,15 +271,62 @@ class _HomePageState extends ConsumerState<HomePage> {
     _desktopShellKey.currentState?.openSearch();
   }
 
+  void _handleMacosSystemAction(String action, Map<String, Object?> args) {
+    if (!mounted) return;
+    switch (action) {
+      case 'newConversation':
+        _newConversationFromMenu();
+      case 'searchChats':
+        _openSearchFromMenu();
+      case 'settings':
+        _openSettingsFromMenu();
+      case 'focusInput':
+        _desktopChatAction(DesktopChatAction.focusInput);
+      case 'openConversation':
+        final id = args['id'];
+        if (id is int) {
+          final convs = ref.read(conversationsProvider);
+          final target = convs.where((c) => c.id == id).firstOrNull;
+          if (target != null) {
+            _desktopShellKey.currentState?.openChat();
+            ref.read(selectedConversationProvider.notifier).state = target;
+            ref.read(messagesProvider.notifier).loadForConversation(id);
+          }
+        }
+    }
+  }
+
+  void _syncMacosSystemPrefs(Map<String, String> settings) {
+    MacosSystemService.configure(
+      menuBarIcon: settings[AppConstants.settingMacosMenuBarIcon] != '0',
+      globalHotkey: settings[AppConstants.settingMacosGlobalHotkey] != '0',
+      closeToBackground:
+          settings[AppConstants.settingMacosCloseToBackground] != '0',
+    );
+  }
+
+  void _syncDockConversations() {
+    final convs = ref.read(conversationsProvider);
+    final items = <({int id, String title})>[
+      for (final c in convs)
+        if (!c.archived && c.id != null)
+          (id: c.id!, title: conversationDisplayTitle(c.title)),
+    ];
+    MacosSystemService.updateRecentConversations(items);
+  }
+
   void _openSyncServerFromMenu() {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const LocalServerPage()),
     );
   }
 
-  /// 菜单「检查更新」：与设置页一致走 GitHub Releases API，桌面端按钮跳转
-  /// Releases 页（dmg 资产下载）。失败以 SnackBar 提示，不打断当前会话。
+  /// 菜单「检查更新」：macOS 统一复用应用内 pkg 下载安装链路；其它平台兜底跳转 Releases 页。
   Future<void> _checkUpdateFromMenu() async {
+    if (AppPlatform.isMacOS) {
+      await runMacosUpdateCheck(context);
+      return;
+    }
     try {
       final update = await UpdateService().fetchLatestRelease();
       final current = await UpdateService.currentVersion();
@@ -320,6 +382,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     // macOS 直接进入原生 sidebar 两栏外壳（DesktopShell 承担 Scaffold 与
     // 标题栏）；下方 840dp 分支仅服务平板/手机，逻辑保持逐字不变。
     if (AppPlatform.isMacOS) {
+      ref.listen(settingsProvider, (_, next) {
+        _syncMacosSystemPrefs(next);
+      });
+      ref.listen(conversationsProvider, (_, __) {
+        _syncDockConversations();
+      });
       return DesktopShell(key: _desktopShellKey);
     }
     final mobileTab = ref.watch(mobileTabProvider);

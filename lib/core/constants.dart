@@ -162,4 +162,21 @@ abstract final class AppConstants {
   static const int defaultContextSummaryMaxChars = 800;
   /// 摘要注入 system 段的标题（请求组装时使用，便于模型区分）。
   static const String contextSummarySectionTitle = '历史对话摘要';
+
+  // ---- macOS 桌面端体验与系统集成设置 ----
+
+  /// 桌面端聊天框发送快捷键模式（'enter' = Enter 发送/⇧Enter 换行；'cmd_enter' = ⌘Enter 发送）。
+  static const String settingDesktopSendShortcut = 'desktop_send_shortcut';
+  static const String desktopSendByEnter = 'enter';
+  static const String desktopSendByCmdEnter = 'cmd_enter';
+
+  /// 是否在 macOS 右上角系统菜单栏显示常驻快捷图标（'1'/'0'，默认 '1' 开启）。
+  static const String settingMacosMenuBarIcon = 'macos_menubar_icon';
+
+  /// 是否启用 macOS 全局呼出快捷键 ⌥Space（'1'/'0'，默认 '1' 开启）。
+  static const String settingMacosGlobalHotkey = 'macos_global_hotkey';
+
+  /// 关闭主窗口时驻留后台而非退出进程（'1'/'0'，默认 '1' 开启）。
+  static const String settingMacosCloseToBackground =
+      'macos_close_to_background';
 }

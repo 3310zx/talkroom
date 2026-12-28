@@ -2,19 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/providers/conversations_provider.dart';
+import '../../application/providers/messages_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
+import '../../core/macos_window.dart';
 import '../../core/md1_tokens.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../domain/models/conversation.dart';
 import '../about/about_page.dart';
+import '../chat/chat_detail_panel.dart';
 import '../chat/chat_page.dart';
 import '../search/global_search_page.dart';
 import '../settings/macos_settings_page.dart';
 import 'desktop_chat_actions.dart';
 import 'desktop_glass.dart';
 import 'desktop_sidebar.dart';
+import 'desktop_split_handle.dart';
 
 /// 内容区当前视图（聊天 / 桌面设置）。
 enum DesktopContentView { chat, settings }
@@ -41,6 +46,12 @@ class DesktopShell extends ConsumerStatefulWidget {
 
   /// 内容区（标题栏之下的整块区域）key（widget 测试用于折叠后宽度断言）。
   static const Key contentKey = Key('desktop-shell-content');
+
+  /// 右侧详情面板根节点 key（widget 测试用于验证 ⌘I 实际挂载）。
+  static const Key detailPanelKey = Key('desktop-shell-detail-panel');
+
+  /// 右侧详情面板默认宽度。
+  static const double defaultDetailWidth = 300;
 
   @override
   ConsumerState<DesktopShell> createState() => DesktopShellState();
@@ -79,6 +90,38 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
     );
   }
 
+  /// 按侧栏视觉顺序相对切换会话（delta = -1 上一个，+1 下一个）。
+  void selectRelativeConversation(int delta) {
+    final ordered = orderedSidebarConversations(ref.read(conversationsProvider));
+    if (ordered.isEmpty) return;
+    final current = ref.read(selectedConversationProvider);
+    final idx = current == null
+        ? -1
+        : ordered.indexWhere((c) => c.id == current.id);
+    final int nextIdx;
+    if (idx == -1) {
+      nextIdx = delta >= 0 ? 0 : ordered.length - 1;
+    } else {
+      nextIdx = (idx + delta) % ordered.length;
+    }
+    _activateConversation(ordered[nextIdx < 0 ? nextIdx + ordered.length : nextIdx]);
+  }
+
+  /// 按 0-based 序号直接跳转侧栏会话（对应 ⌘1..⌘9）。
+  void selectConversationByIndex(int index) {
+    final ordered = orderedSidebarConversations(ref.read(conversationsProvider));
+    if (index < 0 || index >= ordered.length) return;
+    _activateConversation(ordered[index]);
+  }
+
+  void _activateConversation(Conversation target) {
+    openChat();
+    ref.read(selectedConversationProvider.notifier).state = target;
+    if (target.id != null) {
+      ref.read(messagesProvider.notifier).loadForConversation(target.id!);
+    }
+  }
+
   /// 执行会话动作：先切回聊天视图，再交由聊天页处理。
   ///
   /// 设置视图下触发会话参数/导出等命令时，用户期望回到会话上下文，
@@ -94,65 +137,128 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final collapsed = ref.watch(desktopSidebarCollapsedProvider);
+    final detailVisible = ref.watch(detailPanelVisibleProvider);
+    final detailWidth = ref.watch(desktopDetailWidthProvider);
     final colorScheme = Theme.of(context).colorScheme;
     // P2：窗口背景由原生玻璃承担，Scaffold 不铺底色；内容区自行不透明。
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Row(
-        children: [
-          if (!collapsed) ...[
-            DesktopSidebar(
-              onOpenSettings: openSettings,
-              onOpenAbout: _openAbout,
-              settingsSelected: _view == DesktopContentView.settings,
-            ),
-            const VerticalDivider(width: 1),
-          ],
-          Expanded(
-            child: Column(
-              children: [
-                _buildTitleBar(context, collapsed),
-                const Divider(height: 1),
-                Expanded(
-                  child: ColoredBox(
-                    // 内容区必须不透明：玻璃仅用于侧栏/工具栏，聊天阅读区
-                    // 不能被壁纸穿透，否则文字可读性下降。
-                    color: md1Enabled
-                        ? Md1Tokens.paperFor(Theme.of(context).brightness)
-                        : colorScheme.surface,
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: KeyedSubtree(
-                            key: DesktopShell.contentKey,
-                            // IndexedStack 保活：切到设置再返回时聊天草稿/滚动
-                            // 位置不丢。
-                            child: IndexedStack(
-                              index: _view.index,
-                              children: const [
-                                ChatPage(embedded: true),
-                                MacosSettingsPage(),
-                              ],
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true): () =>
+            selectRelativeConversation(-1),
+        const SingleActivator(LogicalKeyboardKey.bracketRight, meta: true):
+            () => selectRelativeConversation(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () =>
+            selectRelativeConversation(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () =>
+            selectRelativeConversation(1),
+        for (int i = 0; i < 9; i++)
+          SingleActivator(
+            LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
+            meta: true,
+          ): () => selectConversationByIndex(i),
+      },
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Row(
+          children: [
+            if (!collapsed) ...[
+              DesktopSidebar(
+                onOpenSettings: openSettings,
+                onOpenAbout: _openAbout,
+                settingsSelected: _view == DesktopContentView.settings,
+              ),
+              DesktopSplitHandle(
+                onDragDelta: (dx) => ref
+                    .read(desktopSidebarWidthProvider.notifier)
+                    .updateByDelta(dx),
+                onDragEnd: () =>
+                    ref.read(desktopSidebarWidthProvider.notifier).persist(),
+                onDoubleTap: () =>
+                    ref.read(desktopSidebarWidthProvider.notifier).reset(),
+              ),
+            ],
+            Expanded(
+              child: Column(
+                children: [
+                  _buildTitleBar(context, collapsed),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: ColoredBox(
+                      // 内容区必须不透明：玻璃仅用于侧栏/工具栏，聊天阅读区
+                      // 不能被壁纸穿透，否则文字可读性下降。
+                      color: md1Enabled
+                          ? Md1Tokens.paperFor(Theme.of(context).brightness)
+                          : colorScheme.surface,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: KeyedSubtree(
+                              key: DesktopShell.contentKey,
+                              // IndexedStack 保活：切到设置再返回时聊天草稿/滚动
+                              // 位置不丢；聊天视图下右侧可按需展开详情面板。
+                              child: IndexedStack(
+                                index: _view.index,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Expanded(
+                                        child: ChatPage(embedded: true),
+                                      ),
+                                      if (detailVisible) ...[
+                                        DesktopSplitHandle(
+                                          onDragDelta: (dx) => ref
+                                              .read(
+                                                desktopDetailWidthProvider
+                                                    .notifier,
+                                              )
+                                              .updateByDelta(-dx),
+                                          onDragEnd: () => ref
+                                              .read(
+                                                desktopDetailWidthProvider
+                                                    .notifier,
+                                              )
+                                              .persist(),
+                                          onDoubleTap: () => ref
+                                              .read(
+                                                desktopDetailWidthProvider
+                                                    .notifier,
+                                              )
+                                              .reset(),
+                                        ),
+                                        SizedBox(
+                                          key: DesktopShell.detailPanelKey,
+                                          width: detailWidth,
+                                          child: ChatDetailPanel(
+                                            embedded: true,
+                                            onClose: toggleDetailPanel,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const MacosSettingsPage(),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        // MD1：空态下的主操作浮起为右下角 56dp 圆形 FAB。
-                        if (md1Enabled &&
-                            _view == DesktopContentView.chat &&
-                            ref.watch(selectedConversationProvider) == null)
-                          Positioned(
-                            right: 16,
-                            bottom: 96,
-                            child: _buildMd1EmptyStateFab(),
-                          ),
-                      ],
+                          // MD1：空态下的主操作浮起为右下角 56dp 圆形 FAB。
+                          if (md1Enabled &&
+                              _view == DesktopContentView.chat &&
+                              ref.watch(selectedConversationProvider) == null)
+                            Positioned(
+                              right: (detailVisible ? detailWidth + 1 : 0) + 16,
+                              bottom: 96,
+                              child: _buildMd1EmptyStateFab(),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -164,6 +270,8 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
   Widget _buildMd1TitleBar(BuildContext context, bool collapsed) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final winState = ref.watch(macosWindowStateProvider);
+    final leftInset = collapsed ? winState.effectiveLeftInset : 0.0;
     final selected = ref.watch(selectedConversationProvider);
     final showingSettings = _view == DesktopContentView.settings;
     final title = showingSettings
@@ -183,7 +291,7 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
         child: DesktopGlassSurface(
           fallbackColor: colorScheme.primary,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: EdgeInsets.only(left: 8 + leftInset, right: 8),
             child: Row(
               children: [
                 IconButton(
@@ -202,16 +310,22 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
                   },
                 ),
                 const SizedBox(width: 4),
-                // 标题左对齐（MD1 规范：不做 centerTitle）。
+                // 标题左对齐（MD1 规范：不做 centerTitle）；仅在标题及右侧空白区挂载窗口拖拽与双击缩放，
+                // 避免 onDoubleTap 手势识别器给两侧按钮引入 300ms 点击延迟。
                 Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: Md1Tokens.primaryFontSize,
-                      fontWeight: Md1Tokens.primaryFontWeight,
-                      color: foreground,
+                  child: MacosWindowDragArea(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: Md1Tokens.primaryFontSize,
+                          fontWeight: Md1Tokens.primaryFontWeight,
+                          color: foreground,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -353,6 +467,8 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
     if (md1Enabled) return _buildMd1TitleBar(context, collapsed);
 
     final colorScheme = Theme.of(context).colorScheme;
+    final winState = ref.watch(macosWindowStateProvider);
+    final leftInset = collapsed ? winState.effectiveLeftInset : 0.0;
     final selected = ref.watch(selectedConversationProvider);
     final showingSettings = _view == DesktopContentView.settings;
     final title = showingSettings
@@ -368,7 +484,7 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
       child: DesktopGlassSurface(
         fallbackColor: colorScheme.surface,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: EdgeInsets.only(left: 8 + leftInset, right: 8),
           child: Row(
             children: [
               IconButton(
@@ -384,14 +500,19 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
               ),
               const SizedBox(width: 4),
               Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
+                child: MacosWindowDragArea(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
                 ),
               ),
               // 设置视图下不展示会话相关动作（无会话上下文）。

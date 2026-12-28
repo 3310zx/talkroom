@@ -42,6 +42,12 @@ enum MenuAction {
 
   /// 跨会话搜索（⌘F）
   searchChats,
+
+  /// 切换到上一个会话（⌘[）
+  previousConversation,
+
+  /// 切换到下一个会话（⌘]）
+  nextConversation,
 }
 
 /// 全局菜单命令总线：菜单栏回调与 HomePage 状态解耦。

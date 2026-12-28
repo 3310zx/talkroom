@@ -90,3 +90,81 @@ class DesktopSidebarCollapsedNotifier extends StateNotifier<bool> {
 final desktopGlassKindProvider = StateProvider<DesktopGlassKind>(
   (ref) => AppGlass.effectiveKind,
 );
+
+/// 桌面端可拖拽侧栏宽度（默认 280dp，范围 220..420dp，落盘持久化）。
+final desktopSidebarWidthProvider =
+    StateNotifierProvider<DesktopDimensionNotifier, double>((ref) {
+  return DesktopDimensionNotifier(
+    ref,
+    storageKey: 'desktop.sidebarWidth',
+    defaultValue: 280.0,
+    minValue: 220.0,
+    maxValue: 420.0,
+  );
+});
+
+/// 桌面端可拖拽右侧详情面板宽度（默认 300dp，范围 260..460dp，落盘持久化）。
+final desktopDetailWidthProvider =
+    StateNotifierProvider<DesktopDimensionNotifier, double>((ref) {
+  return DesktopDimensionNotifier(
+    ref,
+    storageKey: 'desktop.detailWidth',
+    defaultValue: 300.0,
+    minValue: 260.0,
+    maxValue: 460.0,
+  );
+});
+
+/// 通用桌面列宽持久化控制器：拖拽期间内存实时更新，松手或重置时写入 settings 表。
+class DesktopDimensionNotifier extends StateNotifier<double> {
+  DesktopDimensionNotifier(
+    this._ref, {
+    required this.storageKey,
+    required this.defaultValue,
+    required this.minValue,
+    required this.maxValue,
+  }) : super(defaultValue) {
+    _restore();
+  }
+
+  final Ref _ref;
+  final String storageKey;
+  final double defaultValue;
+  final double minValue;
+  final double maxValue;
+
+  Future<void> _restore() async {
+    try {
+      final raw = await _ref
+          .read(appDatabaseProvider)
+          .settingsRepository
+          .getValue(storageKey);
+      if (!mounted || raw == null) return;
+      final parsed = double.tryParse(raw);
+      if (parsed != null) {
+        state = parsed.clamp(minValue, maxValue).toDouble();
+      }
+    } catch (_) {}
+  }
+
+  void updateByDelta(double delta) {
+    final next = (state + delta).clamp(minValue, maxValue).toDouble();
+    if (next != state) {
+      state = next;
+    }
+  }
+
+  Future<void> persist() async {
+    try {
+      await _ref
+          .read(appDatabaseProvider)
+          .settingsRepository
+          .setValue(storageKey, state.toStringAsFixed(1));
+    } catch (_) {}
+  }
+
+  Future<void> reset() async {
+    state = defaultValue;
+    await persist();
+  }
+}

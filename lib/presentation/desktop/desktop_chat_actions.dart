@@ -21,6 +21,9 @@ enum DesktopChatAction {
 
   /// 清除历史摘要（仅在已有摘要时可用）
   clearContextSummary,
+
+  /// 聚焦聊天输入框（即使尚未选中会话也可触发）
+  focusInput,
 }
 
 /// 桌面端会话动作总线（工具栏按钮与菜单栏命令共用）。

@@ -21,6 +21,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   /// 作为「侧栏是否透明」的唯一依据，避免出现透明但无材质的透底。
   private var glassKind = "none"
 
+  /// 原生窗口通道（供全屏切换时主动同步红绿灯安全边距）。
+  private var windowChannel: FlutterMethodChannel?
+
+  /// 桌面输入增强通道（外部文件/图片拖拽 & 剪贴板图片/文件直粘）。
+  private var desktopInputChannel: FlutterMethodChannel?
+
+  /// 辅助功能与系统强调色通道（实时同步增加对比度 / 降低透明度 / Accent Color）。
+  private var accessibilityChannel: FlutterMethodChannel?
+
+  /// 通知监听令牌（deinit 时清理）。
+  private var accessibilityObserver: NSObjectProtocol?
+  private var accentColorObserver: NSObjectProtocol?
+
   /// 纯色回退底色：材质不可用（或系统降低透明度）时与主题表面同色。
   private static func surfaceColor() -> NSColor {
     return NSColor(name: nil) { appearance in
@@ -41,35 +54,60 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     self.setFrame(self.frame, display: true)
     RegisterGeneratedPlugins(registry: flutterViewController)
 
-    // Talkroom macOS：原生窗口样式（非自绘模糊）。
-    // - 隐藏标题文字、透明标题栏：Flutter 工具栏内容延伸至标题栏区域，
-    //   与系统红绿灯按钮共存，形成「工具栏与内容」自然层次；
-    // - 标题栏区域的玻璃同样来自窗口底层材质（而非自绘透明层），
-    //   旧版系统自动回退为透明标题栏 + 纯色表面。
+    // Talkroom macOS：原生融合窗口样式（非自绘模糊）。
+    // - 开启 fullSizeContentView + 隐藏标题文字 + 透明标题栏：彻底消除系统顶部 28pt
+    //   空白标题栏叠在 Flutter 顶栏上的「双层顶栏」，让红绿灯直接融入侧栏/顶栏；
+    // - 标题栏区域的玻璃同样来自窗口底层材质（而非自绘透明层）。
     self.title = "Talkroom"
+    self.styleMask.insert(.fullSizeContentView)
     self.titleVisibility = .hidden
     self.titlebarAppearsTransparent = true
+    self.isMovableByWindowBackground = false
 
     // P2：在 Flutter 视图之下铺一整窗原生玻璃。
     // 成功则窗口整体透明（材质透出桌面/窗口后方内容）；
     // 失败（无可用宿主视图）则回退为纯色窗口背景，功能不受影响。
     let glassInstalled = installGlassBackdrop(below: flutterViewController.view)
 
-    // 暴露系统辅助功能偏好（增加对比度 / 降低透明度），供 Flutter 侧
-    // 在玻璃材质弱化/不可用时切换到高对比、纯色回退主题。
-    let accessibilityChannel = FlutterMethodChannel(
+    // 暴露系统辅助功能偏好（增加对比度 / 降低透明度）与系统强调色（Accent Color），
+    // 并实时监听系统设置变化，供 Flutter 侧即时切换高对比、纯色回退及莫奈主题。
+    let a11yChannel = FlutterMethodChannel(
       name: "talkroom/accessibility",
       binaryMessenger: flutterViewController.engine.binaryMessenger)
-    accessibilityChannel.setMethodCallHandler { call, result in
-      guard call.method == "getAccessibilityPrefs" else {
-        result(FlutterMethodNotImplemented)
+    self.accessibilityChannel = a11yChannel
+    a11yChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
         return
       }
-      let ws = NSWorkspace.shared
-      result([
-        "increaseContrast": ws.accessibilityDisplayShouldIncreaseContrast,
-        "reduceTransparency": ws.accessibilityDisplayShouldReduceTransparency,
-      ])
+      switch call.method {
+      case "getAccessibilityPrefs":
+        result(self.currentAccessibilityPayload())
+      case "getAccentColor":
+        result(["hex": self.currentAccentColorHex() ?? ""])
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.accessibilityChannel?.invokeMethod(
+        "onAccessibilityChanged",
+        arguments: self.currentAccessibilityPayload())
+    }
+    accentColorObserver = DistributedNotificationCenter.default().addObserver(
+      forName: Notification.Name("AppleColorPreferencesChangedNotification"),
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.accessibilityChannel?.invokeMethod(
+        "onAccentColorChanged",
+        arguments: ["hex": self.currentAccentColorHex() ?? ""])
     }
 
     // 暴露窗口底层实际注入的材质类型，Flutter 侧据此决定侧栏/工具栏是否透出。
@@ -90,6 +128,58 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+
+    // 窗口交互与红绿灯融合通道（拖拽窗口、双击标题栏缩放、全屏状态同步）。
+    let winChannel = FlutterMethodChannel(
+      name: "talkroom/window",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    self.windowChannel = winChannel
+    winChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "getState":
+        result(self.currentWindowStatePayload())
+      case "startDrag":
+        if let event = NSApp.currentEvent {
+          self.performDrag(with: event)
+        }
+        result(nil)
+      case "doubleClickTitlebar":
+        self.handleDoubleClickTitlebar()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    // 桌面输入增强通道（文件/位图 Drag & Drop + ⌘V 剪贴板图片/文件读取）。
+    let inputChannel = FlutterMethodChannel(
+      name: "talkroom/desktop_input",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    self.desktopInputChannel = inputChannel
+    inputChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "readClipboardAttachments":
+        let paths = self.extractPasteboardAttachmentPaths(NSPasteboard.general, allowWhenHasText: false)
+        result(["paths": paths])
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.registerForDraggedTypes([.fileURL, .png, .tiff])
+
+    // 绑定系统集成通道（菜单栏常驻图标 / 全局快捷键 ⌥Space / Dock 菜单与角标）。
+    if let appDelegate = NSApp.delegate as? AppDelegate {
+      appDelegate.setupSystemChannel(
+        binaryMessenger: flutterViewController.engine.binaryMessenger)
     }
 
     // 最小尺寸约束：避免宽屏两栏布局被压垮
@@ -174,6 +264,178 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   func windowDidMove(_ notification: Notification) { persistFrame() }
   func windowDidEndLiveResize(_ notification: Notification) { persistFrame() }
+
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    notifyWindowStateChanged()
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    notifyWindowStateChanged()
+  }
+
+  private func currentWindowStatePayload() -> [String: Any] {
+    let isFullScreen = self.styleMask.contains(.fullScreen)
+    // 计算真实红绿灯右边界（加上 8pt 呼吸间距），兜底 76pt。
+    var trafficWidth: CGFloat = 76.0
+    if let zoomBtn = self.standardWindowButton(.zoomButton) {
+      trafficWidth = max(72.0, ceil(zoomBtn.frame.maxX + 10.0))
+    }
+    return [
+      "fullSizeTitlebar": self.styleMask.contains(.fullSizeContentView),
+      "isFullScreen": isFullScreen,
+      "trafficLightWidth": trafficWidth,
+      "trafficLightHeight": 28.0,
+    ]
+  }
+
+  private func notifyWindowStateChanged() {
+    windowChannel?.invokeMethod(
+      "onWindowStateChanged",
+      arguments: currentWindowStatePayload())
+  }
+
+  private func handleDoubleClickTitlebar() {
+    let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
+    if action == "None" {
+      return
+    } else if action == "Minimize" {
+      self.miniaturize(nil)
+    } else {
+      self.zoom(nil)
+    }
+  }
+
+  private func currentAccessibilityPayload() -> [String: Any] {
+    let ws = NSWorkspace.shared
+    var payload: [String: Any] = [
+      "increaseContrast": ws.accessibilityDisplayShouldIncreaseContrast,
+      "reduceTransparency": ws.accessibilityDisplayShouldReduceTransparency,
+    ]
+    if let hex = currentAccentColorHex() {
+      payload["accentColor"] = hex
+    }
+    return payload
+  }
+
+  private func currentAccentColorHex() -> String? {
+    guard let srgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) else {
+      return nil
+    }
+    let r = max(0, min(255, Int((srgb.redComponent * 255.0).rounded())))
+    let g = max(0, min(255, Int((srgb.greenComponent * 255.0).rounded())))
+    let b = max(0, min(255, Int((srgb.blueComponent * 255.0).rounded())))
+    return String(format: "#%02X%02X%02X", r, g, b)
+  }
+
+  deinit {
+    if let observer = accessibilityObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+    if let observer = accentColorObserver {
+      DistributedNotificationCenter.default().removeObserver(observer)
+    }
+  }
+
+  // MARK: - Drag & Drop 与剪贴板图片/文件提取
+
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    let pb = sender.draggingPasteboard
+    if canExtractAttachment(from: pb) {
+      desktopInputChannel?.invokeMethod("onDragHover", arguments: true)
+      return .copy
+    }
+    return []
+  }
+
+  func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    return canExtractAttachment(from: sender.draggingPasteboard) ? .copy : []
+  }
+
+  func draggingExited(_ sender: NSDraggingInfo?) {
+    desktopInputChannel?.invokeMethod("onDragHover", arguments: false)
+  }
+
+  func draggingEnded(_ sender: NSDraggingInfo) {
+    desktopInputChannel?.invokeMethod("onDragHover", arguments: false)
+  }
+
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    desktopInputChannel?.invokeMethod("onDragHover", arguments: false)
+    let paths = extractPasteboardAttachmentPaths(
+      sender.draggingPasteboard,
+      allowWhenHasText: true)
+    guard !paths.isEmpty else { return false }
+    desktopInputChannel?.invokeMethod("onFilesDropped", arguments: paths)
+    return true
+  }
+
+  private func canExtractAttachment(from pb: NSPasteboard) -> Bool {
+    if let urls = pb.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL], !urls.isEmpty {
+      return true
+    }
+    if pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil {
+      return true
+    }
+    return false
+  }
+
+  /// 从 NSPasteboard 提取本地文件路径或将纯内存位图落盘为临时 PNG 文件。
+  private func extractPasteboardAttachmentPaths(
+    _ pb: NSPasteboard,
+    allowWhenHasText: Bool
+  ) -> [String] {
+    // 1. 优先读取文件 URL（如从 Finder 拖拽或 ⌘C 复制文件）。
+    if let urls = pb.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL], !urls.isEmpty {
+      var validPaths: [String] = []
+      for url in urls {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+          !isDir.boolValue
+        {
+          validPaths.append(url.path)
+        }
+      }
+      if !validPaths.isEmpty {
+        return validPaths
+      }
+    }
+
+    // 2. 粘贴场景下，若剪贴板带有非空文本（如网页/表格富文本同时附带 tiff），优先让文本粘贴处理。
+    if !allowWhenHasText {
+      if let text = pb.string(forType: .string),
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        return []
+      }
+    }
+
+    // 3. 提取内存 PNG / TIFF 位图（如 ⌘⌃⇧4 截屏到剪贴板）并写入沙盒临时目录。
+    var pngData: Data? = pb.data(forType: .png)
+    if pngData == nil, let tiffData = pb.data(forType: .tiff) {
+      if let rep = NSBitmapImageRep(data: tiffData) {
+        pngData = rep.representation(using: .png, properties: [:])
+      }
+    }
+    guard let data = pngData, !data.isEmpty else {
+      return []
+    }
+    let stamp = Int(Date().timeIntervalSince1970 * 1000)
+    let fileName = "screenshot_\(stamp).png"
+    let tempURL = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appendingPathComponent(fileName)
+    do {
+      try data.write(to: tempURL, options: .atomic)
+      return [tempURL.path]
+    } catch {
+      return []
+    }
+  }
 
   private func persistFrame() {
     UserDefaults.standard.set(
