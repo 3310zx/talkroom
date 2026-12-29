@@ -233,15 +233,31 @@ class _MacosPkgDownloadDialogState extends State<MacosPkgDownloadDialog> {
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          const SnackBar(content: Text('已打开系统安装器，请按提示完成覆盖安装')),
+          const SnackBar(
+            duration: Duration(seconds: 6),
+            content: Text(
+              '已打开系统安装器。若系统提示「无法验证」，请点「完成」后到 系统设置 → 隐私与安全性 点击「仍要打开」',
+            ),
+          ),
         );
       return;
     }
     setState(() {
       _launching = false;
-      _error = '未能打开系统安装器。安装包已保存到：\n$path\n'
-          '可手动双击该 pkg 安装，或前往 Releases 页重新下载。';
+      _error = '未能打开系统安装器（若 macOS 提示「无法验证」，属未公证正常拦截）：\n'
+          '1. 请在系统弹窗点「完成」（勿移到废纸篓）；\n'
+          '2. 前往 系统设置 → 隐私与安全性 点击「仍要打开」。\n\n'
+          '安装包位置：\n$path';
     });
+  }
+
+  Future<void> _openSecuritySettings() async {
+    try {
+      await launchUrl(
+        Uri.parse('x-apple.systempreferences:com.apple.preference.security?General'),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {}
   }
 
   Future<void> _openRelease() async {
@@ -329,8 +345,8 @@ class _MacosPkgDownloadDialogState extends State<MacosPkgDownloadDialog> {
               ? null
               : [
                   TextButton(
-                    onPressed: _start,
-                    child: const Text('重新下载'),
+                    onPressed: _openSecuritySettings,
+                    child: const Text('打开隐私与安全性'),
                   ),
                   FilledButton.icon(
                     onPressed: _pkgPath == null ? null : _install,
