@@ -258,12 +258,11 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     // 列表子树（_MessageListView）重建，顶层 watch 会导致 AppBar / 输入栏
     // / 详情栏随每条增量整页 rebuild。此处改为 read，仅保留下方 listen
     // 用于初始定位与搜索跳转。
-    final messages = ref.read(messagesProvider);
     final apiConfigs = ref.watch(apiConfigsProvider);
-    // R12：监听到全局搜索跳转目标后滚动定位到对应消息。
+    // R12：监听到全局搜索跳转目标后滚动定位到对应消息（读取最新列表而非闭包快照）。
     ref.listen(pendingSearchMessageIdProvider, (prev, next) {
       if (next != null) {
-        _scrollToMessage(messages, next);
+        _scrollToMessage(ref.read(messagesProvider), next);
       }
     });
     // v1.2.18：切换会话时标记「待初始定位到最新消息」，
@@ -461,11 +460,13 @@ class _ChatPageState extends ConsumerState<ChatPage> {
               ],
             ),
       body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // v1.2.24：有历史摘要时展示轻量提示（可点开查看摘要全文）。
           if (selected != null) _buildContextSummaryBanner(context, selected),
           Expanded(
             child: Stack(
+              fit: StackFit.expand,
               children: [
                 Positioned.fill(
                   child: selected == null
@@ -1701,6 +1702,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       final loopMessages = List<Map<String, dynamic>>.from(llmMessages);
       final client = LlmClient();
       LlmStreamResult result = const LlmStreamResult(content: '');
+      final combinedContent = StringBuffer();
       final extraReasoning = StringBuffer();
       const maxToolRounds = 4;
 
@@ -1729,6 +1731,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           presencePenalty: presencePenalty,
         );
 
+        combinedContent.write(result.content);
         if (result.toolCalls.isEmpty || !allowTools) {
           break;
         }
@@ -1802,7 +1805,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         id: assistantId,
         conversationId: conversationId,
         role: 'assistant',
-        content: result.content,
+        content: combinedContent.toString(),
         status: 'done',
         modelId: model,
         promptTokens: result.promptTokens,
@@ -3339,10 +3342,18 @@ class _MessageListViewState extends ConsumerState<_MessageListView> {
   @override
   Widget build(BuildContext context) {
     final messages = ref.watch(messagesProvider);
+    final pendingTargetId = ref.watch(pendingSearchMessageIdProvider);
     final convId = messages.isNotEmpty ? messages.first.conversationId : null;
     if (convId != _lastConvId) {
       _lastConvId = convId;
       _visibleLimit = _pageSize;
+    }
+    if (pendingTargetId != null) {
+      final targetIdx = messages.indexWhere((m) => m.id == pendingTargetId);
+      if (targetIdx >= 0) {
+        final needed = messages.length - targetIdx + 5;
+        if (needed > _visibleLimit) _visibleLimit = needed;
+      }
     }
     final hiddenCount =
         messages.length > _visibleLimit ? messages.length - _visibleLimit : 0;

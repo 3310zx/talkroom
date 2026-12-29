@@ -44,8 +44,9 @@ class MessageRepositoryImpl implements MessageRepository {
                  c.title AS conv_title
           FROM messages m
           JOIN conversations c ON c.id = m.conversation_id
-          WHERE m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
-             OR c.title LIKE ?
+          WHERE (c.deleted_at IS NULL OR c.deleted_at = 0)
+            AND (m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
+             OR c.title LIKE ?)
           ORDER BY m.created_at DESC, m.id DESC
           LIMIT ?
           ''',
@@ -97,8 +98,9 @@ class MessageRepositoryImpl implements MessageRepository {
              c.title AS conv_title
       FROM messages m
       JOIN conversations c ON c.id = m.conversation_id
-      WHERE (m.content LIKE ? AND m.content IS NOT NULL AND m.content != '')
-         OR c.title LIKE ?
+      WHERE (c.deleted_at IS NULL OR c.deleted_at = 0)
+        AND ((m.content LIKE ? AND m.content IS NOT NULL AND m.content != '')
+         OR c.title LIKE ?)
       ORDER BY m.created_at DESC, m.id DESC
       LIMIT ?
       ''',

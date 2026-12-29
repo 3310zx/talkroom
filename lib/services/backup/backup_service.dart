@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:archive/archive.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/constants.dart';
 import '../../data/database/app_database.dart';
@@ -610,6 +611,7 @@ abstract final class BackupService {
             ? null
             : templateIdMap[c.promptTemplateRef];
         final convId = await txn.insert('conversations', {
+          'sync_uuid': const Uuid().v4(),
           'title': c.title,
           'api_config_id': apiConfigId,
           'model_id': c.modelId,

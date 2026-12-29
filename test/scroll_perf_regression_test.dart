@@ -273,7 +273,8 @@ class _FakeConversationRepository implements ConversationRepository {
   int _seq = 0;
 
   @override
-  Future<List<Conversation>> getAll() async => List.of(_items);
+  Future<List<Conversation>> getAll() async =>
+      _items.where((e) => e.deletedAt == null || e.deletedAt == 0).toList();
 
   @override
   Future<Conversation?> getById(int id) async {

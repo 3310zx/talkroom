@@ -16,6 +16,31 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.31',
+      notes:
+          '修复：macOS 空态竖排排版与设计语言统一（回归原生毛玻璃 + M3）、'
+          '全局搜索泄漏已删除会话、超长会话搜索跳转失效、Tool Calling 多轮正文丢失、'
+          '手机抽屉未过滤归档会话、macOS 顶栏重复按钮及备份导入缺少 sync_uuid。',
+    ),
+    (
+      version: 'v1.2.30',
+      notes:
+          '新增：Tool Calling 与 HTTP/SSE MCP 插件、内置网页抓取、AI 自动标题、'
+          '对话分支（分叉为新会话）、输入框快捷控制条、宽屏自适应排版与代码块换行；'
+          '超长会话 60 条分页渲染与 FTS5 全文检索（数据库 v16）。',
+    ),
+    (
+      version: 'v1.2.29',
+      notes:
+          '新增：电脑与手机互联 v2（sync_uuid、软删除、WS 鉴权心跳、秒级事件推送、'
+          'UDP 局域网自动发现与 IP 漂移寻回、一键导入 API 配置）、Cloudflare Worker + D1 自动云同步；'
+          'macOS 设置页补齐品牌图标与实时余额；消息气泡三层 RepaintBoundary 优化。',
+    ),
+    (
+      version: 'v1.2.28',
+      notes: '新增：Gemini 默认预设、10 家服务商原厂风格矢量图标与实时余额查询。',
+    ),
+    (
       version: 'v1.2.17',
       notes:
           '修复：暗色模式下提示文字对比度过低不可读；性能图表 no such column: '

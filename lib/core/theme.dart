@@ -13,7 +13,7 @@ import 'md1_tokens.dart';
 ///
 /// 说明：主题只影响组件外观，不改任何业务逻辑与数据；莫奈（壁纸动态取色）
 /// 路径在两种取值下都可用（见 [AppTheme.monet]）。
-const bool md1Enabled = true;
+const bool md1Enabled = false;
 
 /// 主题模式：跟随系统 / 强制浅色 / 强制深色（持久化到 settings 表）。
 enum AppThemeMode {

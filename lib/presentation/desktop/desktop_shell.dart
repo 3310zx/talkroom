@@ -578,25 +578,16 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
             : null,
       ),
       // 「查看 / 清除历史摘要」为低频动作，收进溢出菜单，避免工具栏过挤。
-      PopupMenuButton<DesktopChatAction>(
-        tooltip: '更多会话操作',
-        iconSize: 20,
-        enabled: enabled,
-        onSelected: (action) {
-          HapticFeedback.selectionClick();
-          DesktopChatActionBus.fire(action);
-        },
-        itemBuilder: (context) => <PopupMenuEntry<DesktopChatAction>>[
-          PopupMenuItem<DesktopChatAction>(
-            value: DesktopChatAction.compressContext,
-            child: ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.compress, size: 18),
-              title: const Text('压缩上下文'),
-            ),
-          ),
-          if (hasSummary)
+      if (hasSummary)
+        PopupMenuButton<DesktopChatAction>(
+          tooltip: '更多会话操作',
+          iconSize: 20,
+          enabled: enabled,
+          onSelected: (action) {
+            HapticFeedback.selectionClick();
+            DesktopChatActionBus.fire(action);
+          },
+          itemBuilder: (context) => <PopupMenuEntry<DesktopChatAction>>[
             PopupMenuItem<DesktopChatAction>(
               value: DesktopChatAction.viewContextSummary,
               child: ListTile(
@@ -606,7 +597,6 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
                 title: const Text('查看历史摘要'),
               ),
             ),
-          if (hasSummary)
             PopupMenuItem<DesktopChatAction>(
               value: DesktopChatAction.clearContextSummary,
               child: ListTile(
@@ -616,8 +606,8 @@ class DesktopShellState extends ConsumerState<DesktopShell> {
                 title: const Text('清除历史摘要'),
               ),
             ),
-        ],
-      ),
+          ],
+        ),
     ];
   }
 

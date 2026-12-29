@@ -188,6 +188,8 @@ Future<Database> _openMemoryDb({bool enforceTitleCheck = false}) async {
   await db.execute('''
     CREATE TABLE conversations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sync_uuid TEXT,
+      deleted_at INTEGER,
       title TEXT NOT NULL DEFAULT '新会话'${enforceTitleCheck ? " CHECK(length(title) > 0)" : ''},
       api_config_id INTEGER, model_id TEXT, system_prompt TEXT,
       temperature REAL, max_tokens INTEGER, top_p REAL,

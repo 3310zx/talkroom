@@ -19,7 +19,10 @@ class ChatSessionDrawer extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final conversations = ref.watch(conversationsProvider);
+    final conversations = ref
+        .watch(conversationsProvider)
+        .where((c) => !c.archived)
+        .toList();
     final selected = ref.watch(selectedConversationProvider);
 
     // 性能（A/B-1）：条目展示文案在 build 阶段预计算一次，itemBuilder 只读
