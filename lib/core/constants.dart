@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = 'Talkroom';
 
   /// 当前应用版本号（与 pubspec.yaml 的 version 保持一致；检查更新时与远端 tag 比对）
-  static const String appVersion = '1.2.29';
+  static const String appVersion = '1.2.30';
 
   /// 未绑定 API 配置时的会话标题
   static const String defaultConversationTitle = '新会话';
@@ -81,6 +81,10 @@ abstract final class AppConstants {
   static const String settingCloudSyncLastMsgId = 'cloud_sync_last_msg_id';
   static const String settingCloudSyncLastPushAt = 'cloud_sync_last_push_at';
   static const String settingCloudSyncLastAt = 'cloud_sync_last_at';
+
+  // ---- Tool Calling / 内置联网抓取 / MCP 插件 ----
+  static const String settingWebFetchEnabled = 'tool_web_fetch_enabled';
+  static const String settingMcpServers = 'mcp_servers_json';
 
   // ---- 外观主题 ----
   /// 主题模式（'system' 跟随系统 / 'light' 浅色 / 'dark' 深色）

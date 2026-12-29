@@ -15,6 +15,7 @@ import '../../core/utils.dart';
 import '../../domain/models/api_config.dart';
 import '../../domain/models/conversation.dart';
 import '../memories/memories_page.dart';
+import '../widgets/provider_brand_icon.dart';
 import 'conversation_param_page.dart';
 
 /// 宽屏三栏右侧辅助面板（平板端布局）。
@@ -78,16 +79,31 @@ class ChatDetailPanel extends ConsumerWidget {
               const Divider(),
               _sectionHeader(context, '服务商'),
               ListTile(
-                leading: Icon(
-                  Icons.dns_outlined,
-                  color: api?.enabled == true ? AppTheme.brandGreen : null,
-                ),
+                leading: api != null
+                    ? ProviderBrandIcon(
+                        name: api.name,
+                        baseUrl: api.baseUrl,
+                        size: 32,
+                      )
+                    : const Icon(Icons.dns_outlined),
                 title: Text(api?.name ?? '未选择服务商'),
                 subtitle: Text(
                   api == null ? '暂无可用 API 配置' : api.baseUrl,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
+                trailing: apiConfigs.length > 1
+                    ? const Icon(Icons.swap_horiz, size: 18)
+                    : null,
+                onTap: apiConfigs.length > 1
+                    ? () => _showSwitchProviderDialog(
+                          context,
+                          ref,
+                          selected,
+                          apiConfigs,
+                          api,
+                        )
+                    : null,
               ),
               ListTile(
                 dense: true,
@@ -415,6 +431,53 @@ class ChatDetailPanel extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _showSwitchProviderDialog(
+    BuildContext context,
+    WidgetRef ref,
+    Conversation selected,
+    List<ApiConfig> configs,
+    ApiConfig? current,
+  ) async {
+    final chosen = await showDialog<ApiConfig>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('切换当前会话服务商'),
+        children: [
+          for (final cfg in configs)
+            ListTile(
+              leading: ProviderBrandIcon(
+                name: cfg.name,
+                baseUrl: cfg.baseUrl,
+                size: 28,
+              ),
+              title: Text(cfg.name),
+              subtitle: Text(
+                cfg.modelIds.isEmpty ? cfg.baseUrl : cfg.modelIds.first,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: cfg.id == current?.id
+                  ? Icon(Icons.check, color: Theme.of(ctx).colorScheme.primary)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(cfg),
+            ),
+        ],
+      ),
+    );
+    if (chosen == null || chosen.id == current?.id) return;
+    final nextModel = chosen.modelIds.isNotEmpty ? chosen.modelIds.first : null;
+    final updated = selected.copyWith(
+      apiConfigId: chosen.id,
+      modelId: nextModel,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await ref.read(conversationsProvider.notifier).update(updated);
+    ref.read(selectedConversationProvider.notifier).state = updated;
+    if (context.mounted) {
+      showToast(context, '已切换服务商：${chosen.name}');
+    }
   }
 
   /// 当前 API 配置：会话绑定 > 首个启用 > 首个（与聊天页逻辑一致）。

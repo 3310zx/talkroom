@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/providers/cloud_sync_provider.dart';
 import '../../application/providers/conversations_provider.dart';
 import '../../application/providers/database_provider.dart';
 import '../../application/providers/messages_provider.dart';
 import '../../application/providers/prompt_templates_provider.dart';
+import '../../application/providers/sync_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
+import '../desktop/desktop_sidebar.dart' show groupConversationsByTime;
 import '../../core/constants.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
@@ -51,6 +54,8 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
     // 非归档会话为当前列表；归档会话数量展示为入口角标。
     final active = conversations.where((c) => !c.archived).toList();
     final archivedCount = conversations.where((c) => c.archived).length;
+    final cloudSync = ref.watch(cloudSyncStatusProvider);
+    final lanSync = ref.watch(syncStatusProvider);
     final keyword = _keyword.trim();
     final visible = keyword.isEmpty
         ? active
@@ -58,6 +63,15 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
             .where((c) =>
                 c.title.contains(keyword) || c.lastMessage.contains(keyword))
             .toList();
+    final rows = <Object>[];
+    if (keyword.isEmpty) {
+      for (final g in groupConversationsByTime(visible, now: DateTime.now())) {
+        rows.add(g.label);
+        rows.addAll(g.conversations);
+      }
+    } else {
+      rows.addAll(visible);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -77,6 +91,29 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
               child: const Text('取消'),
             ),
           ] else ...[
+            if (cloudSync.enabled || lanSync.enabled)
+              IconButton(
+                tooltip: cloudSync.syncing
+                    ? '正在同步…'
+                    : (cloudSync.enabled ? 'Cloudflare 云同步已开启（点击同步）' : '局域网同步（点击同步）'),
+                icon: Icon(
+                  cloudSync.syncing
+                      ? Icons.sync
+                      : (cloudSync.enabled || lanSync.connected
+                          ? Icons.cloud_done_outlined
+                          : Icons.cloud_queue),
+                  size: 20,
+                ),
+                onPressed: () {
+                  if (cloudSync.enabled) {
+                    ref.read(cloudSyncServiceProvider).syncOnce(force: true);
+                  }
+                  if (lanSync.enabled) {
+                    ref.read(syncEngineProvider).syncOnce();
+                  }
+                  showToast(context, '已触发同步');
+                },
+              ),
             // R12：跨会话全文搜索入口。
             IconButton(
               icon: const Icon(Icons.search),
@@ -137,9 +174,25 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
                 : visible.isEmpty
                     ? Center(child: Text('没有匹配「$keyword」的会话'))
                     : ListView.builder(
-                        itemCount: visible.length,
+                        itemCount: rows.length,
                         itemBuilder: (context, index) {
-                          final conversation = visible[index];
+                          final row = rows[index];
+                          if (row is String) {
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                              child: Text(
+                                row,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                              ),
+                            );
+                          }
+                          final conversation = row as Conversation;
                           final isSelected = selected?.id == conversation.id;
                           // R14 长按/右键会话条目弹出操作菜单（重命名/删除等）；
                           // GestureDetector 仅拦截次级（右键）手势，不影响点选。

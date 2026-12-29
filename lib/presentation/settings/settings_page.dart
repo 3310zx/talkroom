@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../application/providers/api_configs_provider.dart';
+import '../../application/providers/cloud_sync_provider.dart';
 import '../../application/providers/local_server_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../application/providers/sync_provider.dart';
@@ -22,10 +23,12 @@ import '../api_config/api_config_list_page.dart';
 import '../cache_hits/cache_hits_page.dart';
 import '../performance/performance_stats_page.dart';
 import '../prompt_templates/prompt_templates_page.dart';
+import '../sync/cloud_sync_page.dart';
 import '../sync/local_server_page.dart';
 import '../sync/sync_setup_page.dart';
 import 'backup_section.dart';
 import 'macos_settings_page.dart';
+import 'mcp_servers_page.dart';
 
 /// 设置页（三栏右栏 / 移动端设置 Tab）。
 ///
@@ -71,6 +74,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final serverStatus = ref.watch(localServerStatusProvider);
     final settings = ref.watch(settingsProvider);
     final syncStatus = ref.watch(syncStatusProvider);
+    final cloudSyncStatus = ref.watch(cloudSyncStatusProvider);
     final themeMode = AppThemeMode.fromValue(
       settings[AppConstants.settingThemeMode],
     );
@@ -128,6 +132,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _openListPage(),
+          ),
+          ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: const Text('工具与 MCP 插件'),
+            subtitle: Text(
+              settings[AppConstants.settingWebFetchEnabled] == '1'
+                  ? '已开启内置网页抓取 · 支持 HTTP/SSE MCP'
+                  : '配置联网网页抓取与 HTTP/SSE MCP 服务',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const McpServersPage()),
+            ),
           ),
 
           const Divider(),
@@ -189,6 +206,31 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const LocalServerPage()),
+            ),
+          ),
+          ListTile(
+            leading: Icon(
+              cloudSyncStatus.enabled
+                  ? Icons.cloud_done_outlined
+                  : Icons.cloud_sync_outlined,
+              color: cloudSyncStatus.enabled
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+            ),
+            title: const Text('Cloudflare 自动云同步'),
+            subtitle: Text(
+              cloudSyncStatus.enabled
+                  ? (cloudSyncStatus.syncing
+                      ? '正在同步…'
+                      : (cloudSyncStatus.lastError ??
+                          (cloudSyncStatus.lastSyncAtMs == null
+                              ? '已开启，等待首次同步'
+                              : '已开启 · 最近同步 ${DateTime.fromMillisecondsSinceEpoch(cloudSyncStatus.lastSyncAtMs!).toLocal().toString().substring(11, 19)}')))
+                  : '电脑关机或外出时通过 Cloudflare 免费额度跨网同步',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const CloudSyncPage()),
             ),
           ),
 

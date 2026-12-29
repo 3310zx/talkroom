@@ -30,24 +30,33 @@ class MessageRepositoryImpl implements MessageRepository {
     final kw = keyword.trim();
     if (kw.isEmpty) return const [];
     final pattern = '%$kw%';
-    // R18 补充：同时匹配会话标题与消息内容（会话标题命中时 content 为空，
-    // 由 UI 显示「会话标题匹配」）。
-    final rows = await _appDatabase.db.rawQuery(
-      '''
-      SELECT m.id AS m_id, m.conversation_id, m.role, m.content, m.content_type,
-             m.status, m.model_id, m.prompt_tokens, m.completion_tokens,
-             m.cached_tokens, m.error_message, m.device_id, m.server_id,
-             m.created_at, m.updated_at, m.attachments,
-             c.title AS conv_title
-      FROM messages m
-      JOIN conversations c ON c.id = m.conversation_id
-      WHERE (m.content LIKE ? AND m.content IS NOT NULL AND m.content != '')
-         OR c.title LIKE ?
-      ORDER BY m.created_at DESC, m.id DESC
-      LIMIT ?
-      ''',
-      [pattern, pattern, limit],
-    );
+    List<Map<String, Object?>> rows;
+    // >= 3 字符优先走 FTS5 trigram 索引；若环境不支持或查询失败自动降级 LIKE。
+    if (kw.length >= 3) {
+      try {
+        final escaped = '"${kw.replaceAll('"', '""')}"';
+        rows = await _appDatabase.db.rawQuery(
+          '''
+          SELECT m.id AS m_id, m.conversation_id, m.role, m.content, m.content_type,
+                 m.status, m.model_id, m.prompt_tokens, m.completion_tokens,
+                 m.cached_tokens, m.error_message, m.device_id, m.server_id,
+                 m.created_at, m.updated_at, m.attachments,
+                 c.title AS conv_title
+          FROM messages m
+          JOIN conversations c ON c.id = m.conversation_id
+          WHERE m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
+             OR c.title LIKE ?
+          ORDER BY m.created_at DESC, m.id DESC
+          LIMIT ?
+          ''',
+          [escaped, pattern, limit],
+        );
+      } catch (_) {
+        rows = await _searchMessagesByLike(pattern, limit);
+      }
+    } else {
+      rows = await _searchMessagesByLike(pattern, limit);
+    }
     return rows.map((row) {
       final msg = ChatMessage.fromMap({
         'id': row['m_id'],
@@ -73,6 +82,28 @@ class MessageRepositoryImpl implements MessageRepository {
         conversationTitle: row['conv_title'] as String? ?? '新会话',
       );
     }).toList();
+  }
+
+  Future<List<Map<String, Object?>>> _searchMessagesByLike(
+    String pattern,
+    int limit,
+  ) {
+    return _appDatabase.db.rawQuery(
+      '''
+      SELECT m.id AS m_id, m.conversation_id, m.role, m.content, m.content_type,
+             m.status, m.model_id, m.prompt_tokens, m.completion_tokens,
+             m.cached_tokens, m.error_message, m.device_id, m.server_id,
+             m.created_at, m.updated_at, m.attachments,
+             c.title AS conv_title
+      FROM messages m
+      JOIN conversations c ON c.id = m.conversation_id
+      WHERE (m.content LIKE ? AND m.content IS NOT NULL AND m.content != '')
+         OR c.title LIKE ?
+      ORDER BY m.created_at DESC, m.id DESC
+      LIMIT ?
+      ''',
+      [pattern, pattern, limit],
+    );
   }
 
   @override

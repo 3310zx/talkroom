@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -32,6 +33,7 @@ import '../../domain/models/conversation.dart';
 import '../../domain/models/memory_item.dart';
 import '../../domain/models/message.dart';
 import '../../services/llm_client.dart';
+import '../../services/mcp/mcp_client.dart';
 import '../../services/context_assembler.dart';
 import '../../services/context_compressor.dart';
 import '../../services/conversation_exporter.dart';
@@ -1101,6 +1103,86 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         '${two(dt.hour)}:${two(dt.minute)}';
   }
 
+  Widget _buildQuickBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final selected = ref.watch(selectedConversationProvider);
+    final apiConfigs = ref.watch(apiConfigsProvider);
+    if (apiConfigs.isEmpty) return const SizedBox.shrink();
+    final api = _resolveApiConfig(apiConfigs, selected);
+    final model = _resolveModel(api, selected);
+    final modelLabel = model.isNotEmpty
+        ? model
+        : (api?.name ?? '选择模型');
+
+    Widget pill({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: theme.colorScheme.primary),
+              const SizedBox(width: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: SizedBox(
+        height: 28,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: [
+            pill(
+              icon: Icons.auto_awesome_outlined,
+              label: modelLabel,
+              onTap: _showModelPicker,
+            ),
+            if (selected != null) ...[
+              const SizedBox(width: 6),
+              pill(
+                icon: Icons.tune,
+                label: '参数',
+                onTap: () => _openConversationParams(selected),
+              ),
+              const SizedBox(width: 6),
+              pill(
+                icon: Icons.compress,
+                label: '压缩上下文',
+                onTap: () => _manualCompressContext(selected),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildInputBar(BuildContext context) {
     final theme = Theme.of(context);
     final quote = _quoteContent;
@@ -1121,7 +1203,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       bottom: false,
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 860),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               12,
@@ -1132,6 +1214,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // 快捷控制条（Quick Bar）：一键切模型、调参数、压缩上下文
+              if (!isShortLandscape) _buildQuickBar(context),
               // R9：待发送附件预览条（缩略图/文件卡片，可删除）。
               if (_pendingAttachments.isNotEmpty)
                 Container(
@@ -1591,30 +1675,120 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       // 功能一：消息变体附加指令由 [ContextAssembler] 作为独立 user 段追加
       //（不落库、不篡改原文，并已计入 token 预算）。
 
-      // 7) SSE 流式请求：增量更新气泡。
-      final result = await LlmClient().chatStream(
-        baseUrl: config.baseUrl,
-        apiKey: apiKey,
-        model: model,
-        messages: llmMessages,
-        onDelta: (delta) {
-          // H1：使用 initState 缓存的 Notifier，dispose 后不依赖 ref。
-          _messagesNotifier?.appendStreamingFragment(assistantId, delta);
+      // 7) SSE 流式请求（支持 Tool Calling / 内置网页抓取 / HTTP MCP 多轮调用）。
+      final mcpClient = McpHttpClient();
+      final availableTools = <McpToolDefinition>[];
+      final serverById = <String, McpServerConfig>{};
+      if (settings[AppConstants.settingWebFetchEnabled] == '1') {
+        availableTools.add(McpHttpClient.builtinWebFetchTool);
+      }
+      final mcpServers = McpServerConfig.decodeList(
+        settings[AppConstants.settingMcpServers],
+      ).where((s) => s.enabled);
+      for (final srv in mcpServers) {
+        serverById[srv.id] = srv;
+        try {
+          availableTools.addAll(await mcpClient.listTools(srv));
+        } catch (_) {
+          // 单个 MCP 服务不可达时不阻断正常对话
+        }
+      }
+      final toolSchemas = availableTools.isEmpty
+          ? null
+          : availableTools.map((t) => t.toOpenAiToolJson()).toList();
+      final toolByName = {for (final t in availableTools) t.name: t};
+
+      final loopMessages = List<Map<String, dynamic>>.from(llmMessages);
+      final client = LlmClient();
+      LlmStreamResult result = const LlmStreamResult(content: '');
+      final extraReasoning = StringBuffer();
+      const maxToolRounds = 4;
+
+      for (var round = 0; round <= maxToolRounds; round++) {
+        final allowTools = toolSchemas != null && round < maxToolRounds;
+        result = await client.chatStream(
+          baseUrl: config.baseUrl,
+          apiKey: apiKey,
+          model: model,
+          messages: loopMessages,
+          tools: allowTools ? toolSchemas : null,
+          onDelta: (delta) {
+            // H1：使用 initState 缓存的 Notifier，dispose 后不依赖 ref。
+            _messagesNotifier?.appendStreamingFragment(assistantId, delta);
+            _scrollToBottomThrottled();
+          },
+          onReasoningDelta: (delta) {
+            _messagesNotifier?.appendReasoningFragment(assistantId, delta);
+            _scrollToBottomThrottled();
+          },
+          cancelToken: _cancelToken,
+          temperature: temperature,
+          maxTokens: maxTokens,
+          topP: topP,
+          frequencyPenalty: frequencyPenalty,
+          presencePenalty: presencePenalty,
+        );
+
+        if (result.toolCalls.isEmpty || !allowTools) {
+          break;
+        }
+
+        // 记录助手 tool_calls 消息并依次执行工具
+        loopMessages.add({
+          'role': 'assistant',
+          'content': result.content.isEmpty ? null : result.content,
+          'tool_calls': result.toolCalls.map((c) => c.toOpenAiJson()).toList(),
+        });
+
+        for (final call in result.toolCalls) {
+          final trace = '\n[工具调用] ${call.name}\n';
+          extraReasoning.write(trace);
+          _messagesNotifier?.appendReasoningFragment(assistantId, trace);
           _scrollToBottomThrottled();
-        },
-        onReasoningDelta: (delta) {
-          // 思维链增量实时累积到消息的 reasoningContent（与正文分离），
-          // 使生成过程中即可看到「思考过程」折叠卡片。
-          _messagesNotifier?.appendReasoningFragment(assistantId, delta);
-          _scrollToBottomThrottled();
-        },
-        cancelToken: _cancelToken,
-        temperature: temperature,
-        maxTokens: maxTokens,
-        topP: topP,
-        frequencyPenalty: frequencyPenalty,
-        presencePenalty: presencePenalty,
-      );
+
+          String toolOutput;
+          try {
+            Map<String, dynamic> args = {};
+            try {
+              final decoded = jsonDecode(call.arguments);
+              if (decoded is Map) args = decoded.cast<String, dynamic>();
+            } catch (_) {}
+
+            final def = toolByName[call.name];
+            if (def == null) {
+              toolOutput = '错误：未找到工具 ${call.name}';
+            } else if (def.serverId == '_builtin' &&
+                def.name == 'fetch_webpage') {
+              toolOutput =
+                  await mcpClient.fetchWebpage(args['url'] as String? ?? '');
+            } else {
+              final srv = serverById[def.serverId];
+              toolOutput = srv == null
+                  ? '错误：未找到对应 MCP 服务'
+                  : await mcpClient.callTool(
+                      srv,
+                      name: call.name,
+                      arguments: args,
+                    );
+            }
+          } catch (e) {
+            toolOutput = '工具执行失败：$e';
+          }
+
+          loopMessages.add({
+            'role': 'tool',
+            'tool_call_id': call.id,
+            'name': call.name,
+            'content': toolOutput,
+          });
+        }
+      }
+      final combinedReasoning = [
+        if (extraReasoning.isNotEmpty) extraReasoning.toString().trim(),
+        if (result.reasoningContent != null &&
+            result.reasoningContent!.trim().isNotEmpty)
+          result.reasoningContent!.trim(),
+      ].join('\n\n');
 
       // 8) 完成态落库并刷新会话摘要；同时将缓存命中写入独立记录表
       // （设置页「命中缓存」数据源，与聊天历史解耦可单独清空）。
@@ -1633,7 +1807,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         modelId: model,
         promptTokens: result.promptTokens,
         completionTokens: result.completionTokens,
-        reasoningContent: result.reasoningContent,
+        reasoningContent:
+            combinedReasoning.isEmpty ? null : combinedReasoning,
         reasoningDurationMs: result.reasoningDurationMs,
         reasoningTokens: result.reasoningTokens,
         cachedTokens: result.cachedTokens,
@@ -1659,6 +1834,18 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         keepOriginal ? null : _summarize(result.content),
         DateTime.now().millisecondsSinceEpoch,
       );
+      if (!keepOriginal &&
+          conv.title == AppConstants.defaultConversationTitle &&
+          result.content.trim().isNotEmpty) {
+        unawaited(_maybeAutoGenerateTitle(
+          conversationId: conversationId,
+          userText: text,
+          assistantReply: result.content,
+          baseUrl: config.baseUrl,
+          apiKey: apiKey,
+          model: model,
+        ));
+      }
     } on LlmException catch (e) {
       await _finishAssistant(
         status: e.isCancelled ? 'stopped' : 'error',
@@ -2523,6 +2710,129 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     return plain;
   }
 
+  /// 首轮对话完成后后台自动生成简短会话标题（不阻塞主流程）。
+  Future<void> _maybeAutoGenerateTitle({
+    required int conversationId,
+    required String userText,
+    required String assistantReply,
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    try {
+      final userSnippet = userText.trim();
+      final replySnippet = assistantReply.trim();
+      final promptUser = userSnippet.length > 300
+          ? userSnippet.substring(0, 300)
+          : userSnippet;
+      final promptReply = replySnippet.length > 300
+          ? replySnippet.substring(0, 300)
+          : replySnippet;
+      final result = await LlmClient().chatStream(
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        model: model,
+        messages: [
+          {
+            'role': 'system',
+            'content': '请为以下对话生成一个简短精准的中文或英文标题，4到14个字，不要包含引号、书名号或标点，仅输出标题文本。',
+          },
+          {
+            'role': 'user',
+            'content': '用户：$promptUser\n助手：$promptReply',
+          },
+        ],
+        onDelta: (_) {},
+        temperature: 0.2,
+        maxTokens: 32,
+      );
+      var title = cleanConversationText(result.content)
+          .replaceAll(RegExp(r'''^["'《「【\s]+|["'》」】\s。！？,.!?:：]+$'''), '')
+          .trim();
+      if (title.isEmpty) return;
+      if (title.length > 24) title = title.substring(0, 24);
+      final convs = _conversationsNotifier?.snapshot ?? const <Conversation>[];
+      Conversation? current;
+      for (final c in convs) {
+        if (c.id == conversationId) {
+          current = c;
+          break;
+        }
+      }
+      if (current == null ||
+          current.title != AppConstants.defaultConversationTitle) {
+        return;
+      }
+      final updated = current.copyWith(title: title);
+      final convNotifier = _conversationsNotifier ??
+          (mounted ? ref.read(conversationsProvider.notifier) : null);
+      if (convNotifier == null) return;
+      await convNotifier.update(updated);
+      if (mounted &&
+          ref.read(selectedConversationProvider)?.id == conversationId) {
+        ref.read(selectedConversationProvider.notifier).state = updated;
+      }
+    } catch (_) {
+      // 自动命名失败静默忽略，保留原标题
+    }
+  }
+
+  /// 对话分支：从指定消息（含该消息）起分叉出一个独立新会话。
+  Future<void> _forkConversationFrom(ChatMessage target) async {
+    final current = ref.read(selectedConversationProvider);
+    if (current == null || current.id == null) return;
+    final all = ref.read(messagesProvider);
+    final idx = all.indexWhere((m) => m.id == target.id);
+    if (idx < 0) return;
+    final slice = all
+        .sublist(0, idx + 1)
+        .where((m) => m.status == 'done')
+        .toList();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final db = ref.read(appDatabaseProvider);
+    final baseTitle = conversationDisplayTitle(current.title);
+    final forkedTitle =
+        baseTitle.endsWith('（分支）') ? baseTitle : '$baseTitle（分支）';
+    final newId = await db.conversationRepository.insert(Conversation(
+      title: forkedTitle,
+      apiConfigId: current.apiConfigId,
+      modelId: current.modelId,
+      systemPrompt: current.systemPrompt,
+      temperature: current.temperature,
+      maxTokens: current.maxTokens,
+      topP: current.topP,
+      frequencyPenalty: current.frequencyPenalty,
+      presencePenalty: current.presencePenalty,
+      promptTemplateId: current.promptTemplateId,
+      lastMessage: slice.isNotEmpty ? _summarize(slice.last.content) : '',
+      updatedAt: now,
+      createdAt: now,
+    ));
+    for (var i = 0; i < slice.length; i++) {
+      final m = slice[i];
+      await db.messageRepository.insert(ChatMessage(
+        conversationId: newId,
+        role: m.role,
+        content: m.content,
+        contentType: m.contentType,
+        status: 'done',
+        modelId: m.modelId,
+        attachments: m.attachments,
+        reasoningContent: m.reasoningContent,
+        reasoningDurationMs: m.reasoningDurationMs,
+        reasoningTokens: m.reasoningTokens,
+        createdAt: now + i,
+      ));
+    }
+    await ref.read(conversationsProvider.notifier).load();
+    final created = await db.conversationRepository.getById(newId);
+    if (created != null && mounted) {
+      ref.read(selectedConversationProvider.notifier).state = created;
+      await ref.read(messagesProvider.notifier).loadForConversation(newId);
+      if (mounted) showToast(context, '已从该消息分叉为新会话');
+    }
+  }
+
   /// 刷新会话摘要与最后更新时间（会话列表自动联动）。
   ///
   /// H1：使用 initState 缓存的 Notifier（dispose 后 ref 不可用），
@@ -2980,6 +3290,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       onSaveToMemory: message.role == 'assistant' && message.status == 'done'
           ? () => _saveMessageToMemory(message)
           : null,
+      onFork: message.status == 'done'
+          ? () => _forkConversationFrom(message)
+          : null,
       onEdit: message.role == 'user' ? () => _editMessage(message) : null,
       onDelete: () => _deleteMessage(message),
       onQuote: () => _quoteMessage(message),
@@ -3000,7 +3313,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
 /// v1.2.19：消息列表独立 Consumer 子树 —— 仅本子树 watch messagesProvider，
 /// 流式输出期间列表区域随每条增量重建，AppBar / 输入栏 / 会话参数按钮等
 /// 静态区域不再整页 rebuild，消除流式输出与滑动期间的高频全量重建开销。
-class _MessageListView extends ConsumerWidget {
+/// v1.2.30：超长会话分页窗口渲染（默认展示最近 60 条，顶部一键加载更早消息）。
+class _MessageListView extends ConsumerStatefulWidget {
   const _MessageListView({
     required this.scrollController,
     required this.nearBottom,
@@ -3014,37 +3328,69 @@ class _MessageListView extends ConsumerWidget {
   final Widget Function(BuildContext, int) itemBuilder;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_MessageListView> createState() => _MessageListViewState();
+}
+
+class _MessageListViewState extends ConsumerState<_MessageListView> {
+  static const int _pageSize = 60;
+  int _visibleLimit = _pageSize;
+  int? _lastConvId;
+
+  @override
+  Widget build(BuildContext context) {
     final messages = ref.watch(messagesProvider);
+    final convId = messages.isNotEmpty ? messages.first.conversationId : null;
+    if (convId != _lastConvId) {
+      _lastConvId = convId;
+      _visibleLimit = _pageSize;
+    }
+    final hiddenCount =
+        messages.length > _visibleLimit ? messages.length - _visibleLimit : 0;
+    final hasMoreHeader = hiddenCount > 0;
+
     return Stack(
       children: [
         Positioned.fill(
           child: messages.isEmpty
               ? const Center(child: Text('发送第一条消息开始对话'))
               : Center(
-                  // v1.2.0 H2：大屏聊天区限宽 760dp 居中；窄屏宽度不足时
-                  // Center 宽松约束下 ListView 自动收缩，无感知。
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
+                    constraints: const BoxConstraints(maxWidth: 860),
                     child: ListView.builder(
-                      controller: scrollController,
+                      controller: widget.scrollController,
                       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.symmetric(vertical: 8),
-                      itemCount: messages.length,
-                      itemBuilder: itemBuilder,
+                      itemCount:
+                          (messages.length - hiddenCount) + (hasMoreHeader ? 1 : 0),
+                      itemBuilder: (context, viewIndex) {
+                        if (hasMoreHeader && viewIndex == 0) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Center(
+                              child: OutlinedButton.icon(
+                                onPressed: () => setState(
+                                    () => _visibleLimit += _pageSize),
+                                icon: const Icon(Icons.history, size: 16),
+                                label: Text('加载更早消息（还有 $hiddenCount 条）'),
+                              ),
+                            ),
+                          );
+                        }
+                        final realIndex =
+                            hiddenCount + viewIndex - (hasMoreHeader ? 1 : 0);
+                        return widget.itemBuilder(context, realIndex);
+                      },
                     ),
                   ),
                 ),
         ),
-        // v1.2.18：离底查看历史时显示悬浮定位按钮组
-        // （底部隐藏，滚动到历史位置后可见）。
-        if (!nearBottom && messages.isNotEmpty)
+        if (!widget.nearBottom && messages.isNotEmpty)
           Positioned(
             right: 12,
             bottom: 12,
-            child: jumpControlsBuilder(context),
+            child: widget.jumpControlsBuilder(context),
           ),
       ],
     );

@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/providers/cloud_sync_provider.dart';
 import '../../application/providers/conversations_provider.dart';
+import '../../application/providers/local_server_provider.dart';
 import '../../application/providers/messages_provider.dart';
+import '../../application/providers/sync_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/macos_window.dart';
 import '../../core/md1_tokens.dart';
@@ -182,7 +185,7 @@ class DesktopSidebar extends ConsumerWidget {
                     ),
             ),
             const Divider(height: 1),
-            _buildFooter(context),
+            _buildFooter(context, ref),
           ],
         ),
       ),
@@ -278,11 +281,78 @@ class DesktopSidebar extends ConsumerWidget {
     );
   }
 
-  Widget _buildFooter(BuildContext context) {
+  Widget _buildFooter(BuildContext context, WidgetRef ref) {
+    final serverStatus = ref.watch(localServerStatusProvider);
+    final cloudStatus = ref.watch(cloudSyncStatusProvider);
+    final lanSync = ref.watch(syncStatusProvider);
+    final hasAnySync =
+        serverStatus != null || cloudStatus.enabled || lanSync.enabled;
+    final syncing = cloudStatus.syncing;
+    final syncColor = syncing
+        ? Colors.blue
+        : (cloudStatus.lastError != null
+            ? Theme.of(context).colorScheme.error
+            : ((serverStatus != null || cloudStatus.enabled || lanSync.connected)
+                ? const Color(0xFF07C160)
+                : Colors.orange));
+    final syncLabel = syncing
+        ? '云同步中…'
+        : (cloudStatus.enabled
+            ? '云同步已开启'
+            : (serverStatus != null
+                ? '本地服务 :${serverStatus.port}'
+                : (lanSync.connected ? '局域网已连接' : '同步等待连接')));
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       child: Column(
         children: [
+          if (hasAnySync)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () {
+                  if (cloudStatus.enabled && !cloudStatus.syncing) {
+                    ref.read(cloudSyncServiceProvider).syncOnce(force: true);
+                  } else {
+                    onOpenSettings();
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: syncColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          syncLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.sync,
+                        size: 13,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           _SidebarFooterTile(
             icon: Icons.settings_outlined,
             label: '设置',

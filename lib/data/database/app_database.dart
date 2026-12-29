@@ -50,7 +50,7 @@ class AppDatabase {
 
     _db = await openDatabase(
       path,
-      version: 15,
+      version: 16,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -209,6 +209,9 @@ class AppDatabase {
 
     // 局域网同步（PRD 第 7 章 7.4；version 2 起建表，旧库通过 onUpgrade 迁移）：
     await _createSyncTables(db);
+
+    // 全文检索 FTS5 索引（version 16；不支持 trigram 的环境自动降级为 LIKE）
+    await _createMessagesFts(db);
   }
 
   /// 记忆库表（version 12）。记忆条目独立于消息：源消息删除后记忆仍保留；
@@ -324,6 +327,44 @@ class AppDatabase {
     // version 14 -> 15：conversations 增加软删除时间戳 deleted_at（同步传播删除）
     if (oldVersion < 15) {
       await _migrateV15(db);
+    }
+    // version 15 -> 16：messages_fts 全文索引（FTS5 trigram，降级安全）
+    if (oldVersion < 16) {
+      await _createMessagesFts(db);
+    }
+  }
+
+  /// 创建 messages_fts 全文索引与增量维护触发器；若平台 SQLite 未编译 FTS5
+  /// 或 trigram 分词器，静默跳过，查询层自动回退到 LIKE。
+  Future<void> _createMessagesFts(Database db) async {
+    try {
+      final tables = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'messages'");
+      if (tables.isEmpty) return;
+      await db.execute('''
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
+        USING fts5(content, content='messages', content_rowid='id', tokenize='trigram')
+      ''');
+      await db.execute('''
+        CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+          INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+        END
+      ''');
+      await db.execute('''
+        CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+          INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+        END
+      ''');
+      await db.execute('''
+        CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE ON messages BEGIN
+          INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+          INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+        END
+      ''');
+      await db.execute(
+          "INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')");
+    } catch (_) {
+      // 不支持 FTS5 trigram 时静默降级
     }
   }
 

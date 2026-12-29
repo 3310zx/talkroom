@@ -45,6 +45,7 @@ class MessageBubble extends StatelessWidget {
     this.onQuote,
     this.onVariantReply,
     this.onSaveToMemory,
+    this.onFork,
     this.attachments = const [],
   });
 
@@ -86,6 +87,9 @@ class MessageBubble extends StatelessWidget {
   /// 保存到记忆库（功能三）：将该助手消息内容收藏为记忆条目。
   final VoidCallback? onSaveToMemory;
 
+  /// 对话分支：从当前消息起分叉为一个独立的新会话。
+  final VoidCallback? onFork;
+
   /// 复用静态 Markdown 扩展集与无状态 builder，避免每次重建重复分配正则与对象。
   static final md.ExtensionSet _sharedExtensionSet = md.ExtensionSet(
     md.ExtensionSet.gitHubFlavored.blockSyntaxes + [_MathBlockSyntax()],
@@ -126,7 +130,17 @@ class MessageBubble extends StatelessWidget {
             : theme.colorScheme.onSurface;
 
     return RepaintBoundary(
-      child: Align(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final avail = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : 760.0;
+          final bubbleMaxWidth = isUser
+              ? (avail * 0.80).clamp(240.0, 580.0)
+              : (avail >= 680
+                  ? (avail - 32).clamp(560.0, 760.0)
+                  : (avail - 24).clamp(240.0, 580.0));
+          return Align(
         alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
         crossAxisAlignment:
@@ -151,7 +165,7 @@ class MessageBubble extends StatelessWidget {
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                constraints: const BoxConstraints(maxWidth: 560),
+                constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
                 decoration: BoxDecoration(
                   color: bubbleColor,
                   border: isError
@@ -284,6 +298,7 @@ class MessageBubble extends StatelessWidget {
             onRegenerate: onRegenerate,
             onVariantReply: onVariantReply,
             onSaveToMemory: onSaveToMemory,
+            onFork: onFork,
             onEdit: onEdit,
             onDelete: onDelete,
             onQuote: onQuote,
@@ -291,7 +306,9 @@ class MessageBubble extends StatelessWidget {
           ),
         ],
       ),
-    ),
+    );
+        },
+      ),
     );
   }
 
@@ -374,6 +391,15 @@ class MessageBubble extends StatelessWidget {
           onTap: () {
             Navigator.of(context).pop();
             onSaveToMemory!();
+          },
+        ),
+      if (onFork != null)
+        ListTile(
+          leading: const Icon(Icons.call_split),
+          title: const Text('从此处分叉为新会话'),
+          onTap: () {
+            Navigator.of(context).pop();
+            onFork!();
           },
         ),
       if (onEdit != null)
@@ -505,6 +531,16 @@ class MessageBubble extends StatelessWidget {
             title: Text('保存到记忆库'),
           ),
         ),
+      if (onFork != null)
+        PopupMenuItem<VoidCallback>(
+          value: onFork,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.call_split, size: 18),
+            title: Text('从此处分叉为新会话'),
+          ),
+        ),
       if (onVariantReply != null) ...[
         const PopupMenuDivider(),
         PopupMenuItem<VoidCallback>(
@@ -608,6 +644,7 @@ class _MessageActionBar extends StatefulWidget {
     this.onRegenerate,
     this.onVariantReply,
     this.onSaveToMemory,
+    this.onFork,
     this.onEdit,
     this.onDelete,
     this.onQuote,
@@ -621,6 +658,7 @@ class _MessageActionBar extends StatefulWidget {
   final VoidCallback? onRegenerate;
   final void Function(String instruction)? onVariantReply;
   final VoidCallback? onSaveToMemory;
+  final VoidCallback? onFork;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final VoidCallback? onQuote;
@@ -732,6 +770,16 @@ class _MessageActionBarState extends State<_MessageActionBar> {
             Navigator.of(context).pop();
             HapticFeedback.mediumImpact();
             w.onSaveToMemory!();
+          },
+        ),
+      if (!isFailed && w.onFork != null)
+        ListTile(
+          leading: const Icon(Icons.call_split),
+          title: const Text('从此处分叉为新会话'),
+          onTap: () {
+            Navigator.of(context).pop();
+            HapticFeedback.mediumImpact();
+            w.onFork!();
           },
         ),
       if (!isFailed && w.onEdit != null)
@@ -1444,6 +1492,7 @@ class _CodeBlockView extends StatefulWidget {
 
 class _CodeBlockViewState extends State<_CodeBlockView> {
   bool _copied = false;
+  bool _wrapLines = false;
 
   /// highlight 内置支持的语言关键字；未知一律回退 plaintext。
   static const Set<String> _knownLanguages = {
@@ -1553,6 +1602,33 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
                     ),
                   ),
                 ),
+                // 自动换行开关：宽代码行可在横向滚动与自动换行间切换。
+                InkWell(
+                  onTap: () => setState(() => _wrapLines = !_wrapLines),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.wrap_text,
+                          size: 14,
+                          color: _wrapLines ? scheme.primary : labelColor,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          _wrapLines ? '不换行' : '换行',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: _wrapLines ? scheme.primary : labelColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
                 // 一键复制（R2）：点击复制全文，短暂显示「已复制」。
                 InkWell(
                   onTap: _copied ? null : _copy,
@@ -1583,18 +1659,35 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.all(10),
-            child: HighlightView(
-              widget.source,
-              language: resolved,
-              theme: scheme.brightness == Brightness.dark
-                  ? atomOneDarkTheme
-                  : atomOneLightTheme,
-              padding: EdgeInsets.zero,
+          if (_wrapLines)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: SizedBox(
+                width: double.infinity,
+                child: SelectableText(
+                  widget.source,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                    height: 1.45,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.all(10),
+              child: HighlightView(
+                widget.source,
+                language: resolved,
+                theme: scheme.brightness == Brightness.dark
+                    ? atomOneDarkTheme
+                    : atomOneLightTheme,
+                padding: EdgeInsets.zero,
+              ),
             ),
-          ),
         ],
       ),
     );

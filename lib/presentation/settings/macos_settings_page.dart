@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../application/providers/active_tasks_provider.dart';
 import '../../application/providers/api_configs_provider.dart';
+import '../../application/providers/cloud_sync_provider.dart';
 import '../../application/providers/conversations_provider.dart';
 import '../../application/providers/database_provider.dart';
 import '../../application/providers/local_server_provider.dart';
@@ -32,8 +33,10 @@ import '../active_tasks/active_task_log_page.dart';
 import '../api_config/api_config_detail_page.dart';
 import '../desktop/desktop_split_handle.dart';
 import '../desktop/macos_update_dialog.dart';
+import '../sync/cloud_sync_page.dart';
 import '../widgets/provider_brand_icon.dart';
 import 'backup_section.dart';
+import 'mcp_servers_page.dart';
 
 /// Talkroom macOS 桌面端设置页（左侧分类导航 + 右侧详情面板）。
 ///
@@ -839,6 +842,14 @@ class _ApiPanelState extends ConsumerState<_ApiPanel> {
           ),
           const SizedBox(width: 8),
         ],
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const McpServersPage()),
+          ),
+          icon: const Icon(Icons.extension_outlined, size: 16),
+          label: const Text('工具 / MCP'),
+        ),
+        const SizedBox(width: 8),
         FilledButton.tonalIcon(
           onPressed: () => _showAddSheet(context, ref),
           icon: const Icon(Icons.add, size: 18),
@@ -2375,6 +2386,9 @@ class _LocalServerPanelState extends ConsumerState<_LocalServerPanel> {
           const SizedBox(height: 6),
           _GroupTitle('已配对设备'),
           const _PairedDevicesCard(),
+          const SizedBox(height: 12),
+          _GroupTitle('Cloudflare 自动云同步'),
+          const _MacosCloudSyncCard(),
         ],
       ),
     );
@@ -2531,6 +2545,101 @@ class _LocalServerPanelState extends ConsumerState<_LocalServerPanel> {
       pairRemainingLockMs: info['pair_remaining_lock_ms'] as int? ?? 0,
     );
     ref.invalidate(localServerDevicesProvider);
+  }
+}
+
+class _MacosCloudSyncCard extends ConsumerWidget {
+  const _MacosCloudSyncCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(cloudSyncStatusProvider);
+    final colorScheme = Theme.of(context).colorScheme;
+    final lastAt = status.lastSyncAtMs;
+    final lastText = lastAt == null
+        ? '从未同步'
+        : DateTime.fromMillisecondsSinceEpoch(lastAt)
+            .toLocal()
+            .toString()
+            .substring(0, 19);
+
+    return Material(
+      color: colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(
+              status.syncing
+                  ? Icons.sync
+                  : (status.enabled ? Icons.cloud_done : Icons.cloud_sync_outlined),
+              size: 28,
+              color: status.enabled
+                  ? const Color(0xFF07C160)
+                  : colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    status.syncing
+                        ? '正在云同步…'
+                        : (status.enabled ? 'Cloudflare 云同步已开启' : '未配置 Cloudflare 云同步'),
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    status.enabled
+                        ? '${status.url.isEmpty ? '已配置 Worker' : status.url} · 最近同步：$lastText'
+                              '${status.lastError == null ? '' : '\n${status.lastError}'}'
+                        : '电脑关机或外出时自动通过 Cloudflare 免费额度跨网同步会话与消息',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: status.lastError != null
+                          ? colorScheme.error
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (status.enabled) ...[
+              OutlinedButton.icon(
+                onPressed: status.syncing
+                    ? null
+                    : () async {
+                        final (_, msg) = await ref
+                            .read(cloudSyncServiceProvider)
+                            .syncOnce(force: true);
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(SnackBar(content: Text(msg)));
+                      },
+                icon: const Icon(Icons.sync, size: 16),
+                label: const Text('立即同步'),
+              ),
+              const SizedBox(width: 8),
+            ],
+            FilledButton.tonalIcon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CloudSyncPage()),
+              ),
+              icon: const Icon(Icons.tune, size: 16),
+              label: const Text('配置'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

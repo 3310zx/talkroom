@@ -39,6 +39,34 @@ class LlmException implements Exception {
   String toString() => message;
 }
 
+/// OpenAI 兼容工具调用项（Tool Calling）。
+class LlmToolCall {
+  const LlmToolCall({
+    required this.id,
+    required this.name,
+    required this.arguments,
+  });
+
+  final String id;
+  final String name;
+  final String arguments;
+
+  Map<String, dynamic> toOpenAiJson() => {
+        'id': id,
+        'type': 'function',
+        'function': {
+          'name': name,
+          'arguments': arguments,
+        },
+      };
+}
+
+class _ToolCallAccumulator {
+  String id = '';
+  String name = '';
+  String arguments = '';
+}
+
 /// 一次完整流式对话的最终结果。
 class LlmStreamResult {
   const LlmStreamResult({
@@ -50,10 +78,14 @@ class LlmStreamResult {
     this.completionTokens,
     this.cachedTokens,
     this.durationMs,
+    this.toolCalls = const [],
   });
 
   /// 正文（不含思维链）
   final String content;
+
+  /// 模型请求执行的工具调用列表（为空表示普通回复）
+  final List<LlmToolCall> toolCalls;
 
   /// 思维链文本（与正文分离，供界面折叠展示）
   final String? reasoningContent;
@@ -102,9 +134,12 @@ class LlmClient {
     double? topP,
     double? frequencyPenalty,
     double? presencePenalty,
+    List<Map<String, dynamic>>? tools,
+    Object? toolChoice,
   }) async {
     final contentBuffer = StringBuffer();
     final reasoningBuffer = StringBuffer();
+    final toolCallBuilders = <int, _ToolCallAccumulator>{};
     int? promptTokens;
     int? completionTokens;
     int? cachedTokens;
@@ -127,6 +162,9 @@ class LlmClient {
           if (topP != null) 'top_p': topP,
           if (frequencyPenalty != null) 'frequency_penalty': frequencyPenalty,
           if (presencePenalty != null) 'presence_penalty': presencePenalty,
+          if (tools != null && tools.isNotEmpty) 'tools': tools,
+          if (tools != null && tools.isNotEmpty && toolChoice != null)
+            'tool_choice': toolChoice,
         },
         options: Options(
           responseType: ResponseType.stream,
@@ -195,6 +233,26 @@ class LlmClient {
             onReasoningDelta?.call(reasoning);
             receivedContent = true;
           }
+          // 工具调用增量（OpenAI delta.tool_calls）
+          final rawToolCalls = delta['tool_calls'];
+          if (rawToolCalls is List) {
+            for (final item in rawToolCalls) {
+              if (item is! Map) continue;
+              final idx = (item['index'] as num?)?.toInt() ?? 0;
+              final acc =
+                  toolCallBuilders.putIfAbsent(idx, _ToolCallAccumulator.new);
+              final id = item['id'];
+              if (id is String && id.isNotEmpty) acc.id = id;
+              final fn = item['function'];
+              if (fn is Map) {
+                final name = fn['name'];
+                if (name is String && name.isNotEmpty) acc.name += name;
+                final args = fn['arguments'];
+                if (args is String && args.isNotEmpty) acc.arguments += args;
+              }
+              receivedContent = true;
+            }
+          }
         }
         final usage = decoded['usage'];
         if (usage is Map<String, dynamic>) {
@@ -252,6 +310,21 @@ class LlmClient {
     final estimatedReasoning =
         reasoning.isNotEmpty ? (reasoning.length / 4).ceil() : null;
 
+    final sortedToolIdx = toolCallBuilders.keys.toList()..sort();
+    final toolCalls = [
+      for (final idx in sortedToolIdx)
+        if (toolCallBuilders[idx]!.name.isNotEmpty)
+          LlmToolCall(
+            id: toolCallBuilders[idx]!.id.isNotEmpty
+                ? toolCallBuilders[idx]!.id
+                : 'call_$idx',
+            name: toolCallBuilders[idx]!.name,
+            arguments: toolCallBuilders[idx]!.arguments.isEmpty
+                ? '{}'
+                : toolCallBuilders[idx]!.arguments,
+          ),
+    ];
+
     return LlmStreamResult(
       content: content,
       reasoningContent: reasoning.isEmpty ? null : reasoning,
@@ -260,6 +333,7 @@ class LlmClient {
       promptTokens: promptTokens,
       completionTokens: completionTokens ?? estimatedCompletion,
       cachedTokens: cachedTokens,
+      toolCalls: toolCalls,
     );
   }
 
@@ -276,6 +350,8 @@ class LlmClient {
     double? topP,
     double? frequencyPenalty,
     double? presencePenalty,
+    List<Map<String, dynamic>>? tools,
+    Object? toolChoice,
   }) async {
     final requestStartedAt = DateTime.now();
     final Response<dynamic> response;
@@ -291,6 +367,9 @@ class LlmClient {
           if (topP != null) 'top_p': topP,
           if (frequencyPenalty != null) 'frequency_penalty': frequencyPenalty,
           if (presencePenalty != null) 'presence_penalty': presencePenalty,
+          if (tools != null && tools.isNotEmpty) 'tools': tools,
+          if (tools != null && tools.isNotEmpty && toolChoice != null)
+            'tool_choice': toolChoice,
         },
         options: Options(
           headers: {'Authorization': 'Bearer $apiKey'},
