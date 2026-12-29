@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -3027,6 +3028,7 @@ class _MessageListView extends ConsumerWidget {
                     constraints: const BoxConstraints(maxWidth: 760),
                     child: ListView.builder(
                       controller: scrollController,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.symmetric(vertical: 8),

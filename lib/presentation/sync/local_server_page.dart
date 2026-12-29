@@ -102,13 +102,15 @@ class _LocalServerPageState extends ConsumerState<LocalServerPage> {
         ),
       );
     }
+    final onlineCount =
+        ref.read(localServerServiceProvider).connectedClientCount;
     return Card(
       child: ListTile(
         leading: const Icon(Icons.dns, size: 40, color: Colors.green),
-        title: Text('运行中 · 端口 ${status.port}'),
+        title: Text('运行中 · 端口 ${status.port} · 协议 v2'),
         subtitle: Text(
           '启动时间：${_formatDateTime(status.startedAt)}'
-          '\n已配对设备：${status.pairedDevices} 台'
+          '\n已配对设备：${status.pairedDevices} 台 · 在线连接：$onlineCount'
           '${status.pairLocked ? '\n⚠️ 配对码已锁定（错误次数过多）' : ''}',
         ),
       ),

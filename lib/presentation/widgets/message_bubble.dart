@@ -86,6 +86,20 @@ class MessageBubble extends StatelessWidget {
   /// 保存到记忆库（功能三）：将该助手消息内容收藏为记忆条目。
   final VoidCallback? onSaveToMemory;
 
+  /// 复用静态 Markdown 扩展集与无状态 builder，避免每次重建重复分配正则与对象。
+  static final md.ExtensionSet _sharedExtensionSet = md.ExtensionSet(
+    md.ExtensionSet.gitHubFlavored.blockSyntaxes + [_MathBlockSyntax()],
+    md.ExtensionSet.gitHubFlavored.inlineSyntaxes + [_MathInlineSyntax()],
+  );
+
+  static final Map<String, MarkdownElementBuilder> _sharedStaticBuilders = {
+    'pre': _CodeBlockBuilder(),
+    'math_block': _MathBuilder(inline: false),
+    'math_inline': _MathBuilder(inline: true),
+    'table': _TableBuilder(),
+    'img': _MarkdownImageBuilder(),
+  };
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -111,8 +125,9 @@ class MessageBubble extends StatelessWidget {
             ? theme.colorScheme.onPrimaryContainer
             : theme.colorScheme.onSurface;
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+    return RepaintBoundary(
+      child: Align(
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
         crossAxisAlignment:
             isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -187,24 +202,17 @@ class MessageBubble extends StatelessWidget {
                     if (content.trim().isNotEmpty)
                       SizedBox(
                         width: double.infinity,
-                        child: MarkdownBody(
-                          data: content,
-                          selectable: true,
-                          extensionSet: md.ExtensionSet(
-                            md.ExtensionSet.gitHubFlavored.blockSyntaxes +
-                                [_MathBlockSyntax()],
-                            md.ExtensionSet.gitHubFlavored.inlineSyntaxes +
-                                [_MathInlineSyntax()],
+                        child: RepaintBoundary(
+                          child: MarkdownBody(
+                            data: content,
+                            selectable: true,
+                            extensionSet: _sharedExtensionSet,
+                            builders: {
+                              ..._sharedStaticBuilders,
+                              'a': _LinkBuilder(fgColor),
+                            },
+                            styleSheet: _markdownStyle(theme, fgColor),
                           ),
-                          builders: {
-                            'pre': _CodeBlockBuilder(),
-                            'math_block': _MathBuilder(inline: false),
-                            'math_inline': _MathBuilder(inline: true),
-                            'table': _TableBuilder(),
-                            'img': _MarkdownImageBuilder(),
-                            'a': _LinkBuilder(fgColor),
-                          },
-                          styleSheet: _markdownStyle(theme, fgColor),
                         ),
                       )
                     else if (!hasReasoning)
@@ -213,19 +221,21 @@ class MessageBubble extends StatelessWidget {
                         style: theme.textTheme.bodyLarge,
                       ),
                     if (isStreaming)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                            const SizedBox(width: 6),
-                            const Text('生成中…', style: TextStyle(fontSize: 12)),
-                          ],
+                      RepaintBoundary(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              const SizedBox(width: 6),
+                              const Text('生成中…', style: TextStyle(fontSize: 12)),
+                            ],
+                          ),
                         ),
                       ),
                     if (isStopped)
@@ -281,6 +291,7 @@ class MessageBubble extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 

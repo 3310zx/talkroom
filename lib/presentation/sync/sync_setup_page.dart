@@ -1,15 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/providers/api_configs_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../application/providers/sync_provider.dart';
 import '../../core/constants.dart';
 import '../../core/utils.dart';
+import '../../services/local_server/lan_discovery.dart';
+import 'cloud_sync_page.dart';
 import 'scan_pair_page.dart';
 
-/// 客户端连接配置页（PRD 第 7 章 7.3）。
+/// 客户端连接配置页（PRD 第 7 章 7.3，v2 增强）。
 ///
-/// 输入电脑局域网 IP / 端口 / 6 位配对码完成配对；展示连接状态。
+/// 支持：
+/// - 扫码/手动输入电脑局域网 IP、端口、6 位配对码完成配对；
+/// - 备用地址（Tailscale / ZeroTier / 反代地址）自动故障切换；
+/// - 立即手动同步（会话元数据 + 消息 + 附件）；
+/// - 一键从电脑端导入已启用的 API 服务商配置。
 class SyncSetupPage extends ConsumerStatefulWidget {
   const SyncSetupPage({super.key});
 
@@ -20,9 +27,14 @@ class SyncSetupPage extends ConsumerStatefulWidget {
 class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
   final _hostCtrl = TextEditingController();
   final _portCtrl = TextEditingController();
+  final _altHostCtrl = TextEditingController();
+  final _altPortCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
   bool _pairing = false;
+  bool _discovering = false;
+  bool _syncingNow = false;
+  bool _importingConfigs = false;
 
   @override
   void initState() {
@@ -31,6 +43,8 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
     _hostCtrl.text = settings[AppConstants.settingSyncHost] ?? '';
     _portCtrl.text =
         settings[AppConstants.settingSyncPort] ?? '${AppConstants.defaultServerPort}';
+    _altHostCtrl.text = settings[AppConstants.settingSyncAltHost] ?? '';
+    _altPortCtrl.text = settings[AppConstants.settingSyncAltPort] ?? '';
     _nameCtrl.text = settings[AppConstants.settingLocalDeviceName] ?? '我的手机';
   }
 
@@ -38,15 +52,54 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
   void dispose() {
     _hostCtrl.dispose();
     _portCtrl.dispose();
+    _altHostCtrl.dispose();
+    _altPortCtrl.dispose();
     _codeCtrl.dispose();
     _nameCtrl.dispose();
     super.dispose();
   }
 
+  Future<void> _discoverLan() async {
+    if (_discovering) return;
+    setState(() => _discovering = true);
+    try {
+      final servers = await discoverLanServers();
+      if (!mounted) return;
+      if (servers.isEmpty) {
+        _toast('未发现同局域网电脑端，请确认电脑已启动本地服务');
+        return;
+      }
+      if (servers.length == 1) {
+        final s = servers.first;
+        _hostCtrl.text = s.host;
+        _portCtrl.text = '${s.port}';
+        _toast('已自动发现电脑：${s.host}:${s.port}，请输入 6 位配对码');
+        return;
+      }
+      final picked = await showDialog<DiscoveredLanServer>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('选择局域网电脑'),
+          children: [
+            for (final s in servers)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(ctx).pop(s),
+                child: Text('${s.host}:${s.port}（协议 v${s.protocolVersion}）'),
+              ),
+          ],
+        ),
+      );
+      if (picked != null && mounted) {
+        _hostCtrl.text = picked.host;
+        _portCtrl.text = '${picked.port}';
+        _toast('已填入 ${picked.host}:${picked.port}');
+      }
+    } finally {
+      if (mounted) setState(() => _discovering = false);
+    }
+  }
+
   /// R15：扫码配对入口，进入相机扫码页。
-  ///
-  /// 扫码页解析成功后通过 pop 返回 {host, port, code}，
-  /// 这里必须 await 返回值并回填到表单，否则扫码后配对信息不会填入。
   Future<void> _scanPair() async {
     final parsed = await Navigator.of(context).push<Map<String, String>>(
       MaterialPageRoute(builder: (_) => const ScanPairPage()),
@@ -73,6 +126,10 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
     }
     setState(() => _pairing = true);
     final engine = ref.read(syncEngineProvider);
+    await engine.saveAltEndpoint(
+      host: _altHostCtrl.text.trim(),
+      port: int.tryParse(_altPortCtrl.text.trim()),
+    );
     final (ok, message) = await engine.pair(
       host: host,
       port: port,
@@ -85,8 +142,69 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
     ref.read(syncStatusProvider.notifier).setEnabled(ok);
     ref.read(syncStatusProvider.notifier).setError(ok ? null : message);
     _toast(message);
-    if (ok) {
+    if (ok && mounted) {
       _codeCtrl.clear();
+      final shouldImport = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('配对成功'),
+          content: const Text('已自动开始双向同步会话与消息。\n是否顺便从电脑端导入已启用的 API 服务商配置？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('稍后再说'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('立即导入'),
+            ),
+          ],
+        ),
+      );
+      if (shouldImport == true && mounted) {
+        await _importApiConfigs();
+      }
+    }
+  }
+
+  Future<void> _saveAltEndpoint() async {
+    final engine = ref.read(syncEngineProvider);
+    await engine.saveAltEndpoint(
+      host: _altHostCtrl.text.trim(),
+      port: int.tryParse(_altPortCtrl.text.trim()),
+    );
+    await ref.read(settingsProvider.notifier).load();
+    if (!mounted) return;
+    _toast(_altHostCtrl.text.trim().isEmpty
+        ? '已清除备用地址'
+        : '备用地址已保存，局域网不可达时将自动切换');
+  }
+
+  Future<void> _syncNow() async {
+    if (_syncingNow) return;
+    setState(() => _syncingNow = true);
+    try {
+      await ref.read(syncEngineProvider).syncOnce();
+      if (!mounted) return;
+      _toast('同步已完成');
+    } finally {
+      if (mounted) setState(() => _syncingNow = false);
+    }
+  }
+
+  Future<void> _importApiConfigs() async {
+    if (_importingConfigs) return;
+    setState(() => _importingConfigs = true);
+    try {
+      final (ok, message, count) =
+          await ref.read(syncEngineProvider).importApiConfigsFromServer();
+      if (ok && count > 0) {
+        await ref.read(apiConfigsProvider.notifier).load();
+      }
+      if (!mounted) return;
+      _toast(message);
+    } finally {
+      if (mounted) setState(() => _importingConfigs = false);
     }
   }
 
@@ -109,11 +227,45 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
     final sync = ref.watch(syncStatusProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('局域网同步')),
+      appBar: AppBar(title: const Text('电脑与手机互联')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           _statusCard(sync),
+          if (sync.enabled) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _syncingNow ? null : _syncNow,
+                    icon: _syncingNow
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sync),
+                    label: Text(_syncingNow ? '同步中...' : '立即同步'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _importingConfigs ? null : _importApiConfigs,
+                    icon: _importingConfigs
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_outlined),
+                    label: Text(_importingConfigs ? '导入中...' : '导入 API 配置'),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           TextField(
             controller: _hostCtrl,
@@ -159,12 +311,75 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 20),
-          // R15：扫码配对入口。
-          FilledButton.tonalIcon(
-            onPressed: _scanPair,
-            icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('扫码配对（扫描电脑端二维码）'),
+          const SizedBox(height: 12),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('备用地址 / Tailscale（可选）'),
+            subtitle: Text(
+              _altHostCtrl.text.trim().isEmpty
+                  ? '出门不在局域网时自动切换到备用地址'
+                  : '已配置：${_altHostCtrl.text.trim()}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            children: [
+              const SizedBox(height: 8),
+              TextField(
+                controller: _altHostCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: '备用 IP 或域名',
+                  hintText: '如 100.x.x.x（Tailscale）',
+                  prefixIcon: Icon(Icons.public),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _altPortCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '备用端口（留空同主端口）',
+                  prefixIcon: Icon(Icons.numbers),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _saveAltEndpoint,
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('保存备用地址'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          // R15：扫码配对 + 局域网自动发现入口。
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _discovering ? null : _discoverLan,
+                  icon: _discovering
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.radar),
+                  label: Text(_discovering ? '搜索中…' : '自动发现电脑'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _scanPair,
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('扫码配对'),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           FilledButton.icon(
@@ -186,14 +401,27 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
               label: const Text('关闭同步'),
             ),
           ],
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.cloud_sync_outlined),
+              title: const Text('云同步（Cloudflare Worker）'),
+              subtitle: const Text('电脑关机或外出时自动通过 Cloudflare 免费额度跨网同步'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CloudSyncPage()),
+              ),
+            ),
+          ),
           const SizedBox(height: 24),
           Text(
             '使用说明：\n'
             '1. 在电脑端设置 → 本地服务器中启动服务器，展示配对二维码与配对码；\n'
-            '2. 手机与本机处于同一局域网，推荐点击「扫码配对」直接扫描二维码；\n'
-            '3. 也可手动输入电脑 IP、端口与 6 位配对码完成配对；\n'
-            '4. 配对成功后消息自动双向同步，电脑为权威源；\n'
-            '5. 双端同时修改同一条消息时按「电脑优先」规则合并，并在状态卡提示冲突。',
+            '2. 推荐点击「扫码配对」扫描二维码，也可手动输入 IP、端口与 6 位配对码；\n'
+            '3. 配对后自动通过唯一标识同步会话元数据、消息及图片/文件附件，避免两端会话 id 撞号；\n'
+            '4. 可点击「导入 API 配置」一键同步电脑端已启用的服务商与模型；\n'
+            '5. 可填写 Tailscale / ZeroTier 等备用地址，离开局域网时自动切换重连；\n'
+            '6. 实时推送通道已启用设备令牌鉴权与心跳保活，切回前台自动补拉增量。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
@@ -208,7 +436,8 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
     final lastSync = sync.lastSyncAtMs;
     final lastSyncText = lastSync == null
         ? '从未同步'
-        : '最后同步：${DateTime.fromMillisecondsSinceEpoch(lastSync).toLocal()}';
+        : '最后同步：${DateTime.fromMillisecondsSinceEpoch(lastSync).toLocal().toString().substring(0, 19)}';
+    final endpointSuffix = sync.usingFallback ? '（备用地址）' : '';
     return Card(
       child: ListTile(
         leading: Icon(
@@ -217,7 +446,7 @@ class _SyncSetupPageState extends ConsumerState<SyncSetupPage> {
           size: 36,
         ),
         title: Text(sync.enabled
-            ? (sync.connected ? '已连接' : '已配对，等待连接')
+            ? (sync.connected ? '已连接$endpointSuffix' : '已配对，等待连接')
             : '未配对'),
         subtitle: Text(
           '${sync.host.isEmpty ? '--' : sync.host}:${sync.port == 0 ? '--' : sync.port}\n'

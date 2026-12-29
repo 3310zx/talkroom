@@ -1,12 +1,16 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/platform.dart';
+import '../../data/secure_storage/api_key_store.dart';
 import '../../services/sync/sync_engine.dart';
+import 'conversations_provider.dart';
 import 'database_provider.dart';
+import 'messages_provider.dart';
+import 'ui_state_provider.dart';
 
 /// 客户端同步引擎实例。
 /// server 角色：桌面端与 Android（可被 Web 客户端直连）；Web 端恒为客户端。
-final syncEngineProvider = Provider<SyncEngine>(
+final Provider<SyncEngine> syncEngineProvider = Provider<SyncEngine>(
   (ref) {
     final db = ref.watch(appDatabaseProvider);
     final notifier = ref.read(syncStatusProvider.notifier);
@@ -15,12 +19,24 @@ final syncEngineProvider = Provider<SyncEngine>(
       messages: db.messageRepository,
       conversations: db.conversationRepository,
       cursors: db.syncCursorRepository,
+      apiConfigs: db.apiConfigRepository,
+      writeApiKey: ApiKeyStore.write,
       isServerRole: AppPlatform.isServerCapable,
-      onRemoteMessage: (_) {
-        // 消息已合并入库；UI 通过消息查询自动刷新
+      onRemoteMessage: (msg) {
+        final selected = ref.read(selectedConversationProvider);
+        if (selected?.id == msg.conversationId) {
+          ref.read(messagesProvider.notifier).loadForConversation(msg.conversationId);
+        }
+        ref.read(conversationsProvider.notifier).load();
+      },
+      onRemoteConversations: () {
+        ref.read(conversationsProvider.notifier).load();
       },
       onConnectionChanged: (connected) {
         notifier.setConnected(connected);
+      },
+      onEndpointChanged: (host, port, usingFallback) {
+        notifier.setEndpoint(host, port, usingFallback: usingFallback);
       },
       onSynced: (time) {
         notifier.setLastSyncAt(time.millisecondsSinceEpoch);
@@ -38,6 +54,7 @@ class SyncState {
     this.enabled = false,
     this.host = '',
     this.port = 0,
+    this.usingFallback = false,
     this.connected = false,
     this.lastSyncAtMs,
     this.lastError,
@@ -48,6 +65,7 @@ class SyncState {
   final bool enabled;
   final String host;
   final int port;
+  final bool usingFallback;
   final bool connected;
   final int? lastSyncAtMs;
   final String? lastError;
@@ -62,6 +80,7 @@ class SyncState {
     bool? enabled,
     String? host,
     int? port,
+    bool? usingFallback,
     bool? connected,
     int? lastSyncAtMs,
     String? lastError,
@@ -72,6 +91,7 @@ class SyncState {
       enabled: enabled ?? this.enabled,
       host: host ?? this.host,
       port: port ?? this.port,
+      usingFallback: usingFallback ?? this.usingFallback,
       connected: connected ?? this.connected,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
       lastError: lastError ?? this.lastError,
@@ -91,6 +111,14 @@ class SyncStatusNotifier extends StateNotifier<SyncState> {
 
   void setConnected(bool connected) {
     state = state.copyWith(connected: connected);
+  }
+
+  void setEndpoint(String host, int port, {bool usingFallback = false}) {
+    state = state.copyWith(
+      host: host,
+      port: port,
+      usingFallback: usingFallback,
+    );
   }
 
   void setLastSyncAt(int ms) {

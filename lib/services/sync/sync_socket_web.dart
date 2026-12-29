@@ -49,6 +49,13 @@ class _WebSyncSocket implements SyncSocketConnection {
   Stream<Object?> get messages => _controller.stream;
 
   @override
+  void send(String data) {
+    if (isOpen) {
+      _ws.send(data.toJS);
+    }
+  }
+
+  @override
   Future<void> close() async {
     try {
       _ws.close();

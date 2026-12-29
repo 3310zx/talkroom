@@ -14,5 +14,7 @@ abstract class SyncSocketConnection {
 
   Stream<Object?> get messages;
 
+  void send(String data);
+
   Future<void> close();
 }

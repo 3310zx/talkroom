@@ -166,4 +166,60 @@ void main() {
       }
     });
   });
+
+  group('数据库迁移 v13 -> v14（sync_uuid 列与回填）', () {
+    test('升级后补齐 sync_uuid 列并给历史会话生成唯一 UUID', () async {
+      final db = await _openV12Db();
+      try {
+        await db.insert('conversations', {
+          'title': '旧会话1',
+          'updated_at': 1,
+          'created_at': 1,
+        });
+        await db.insert('conversations', {
+          'title': '旧会话2',
+          'updated_at': 2,
+          'created_at': 2,
+        });
+        await AppDatabase.runMigrations(db, 12, 14);
+
+        final cols = await db.rawQuery('PRAGMA table_info(conversations)');
+        final names = cols.map((c) => c['name']).toList();
+        expect(names, contains('sync_uuid'));
+
+        final rows = await db.query('conversations', orderBy: 'id ASC');
+        final u1 = rows[0]['sync_uuid'] as String?;
+        final u2 = rows[1]['sync_uuid'] as String?;
+        expect(u1, isNotNull);
+        expect(u1, isNotEmpty);
+        expect(u2, isNotNull);
+        expect(u2, isNotEmpty);
+        expect(u1, isNot(equals(u2)));
+
+        // 重复迁移幂等，不覆盖已有 UUID
+        await AppDatabase.runMigrations(db, 13, 14);
+        final after = await db.query('conversations', orderBy: 'id ASC');
+        expect(after[0]['sync_uuid'], u1);
+        expect(after[1]['sync_uuid'], u2);
+      } finally {
+        await db.close();
+      }
+    });
+  });
+
+  group('数据库迁移 v14 -> v15（deleted_at 软删除列）', () {
+    test('升级后补齐 deleted_at 列且幂等', () async {
+      final db = await _openV12Db();
+      try {
+        await AppDatabase.runMigrations(db, 12, 15);
+        await AppDatabase.runMigrations(db, 14, 15);
+
+        final cols = await db.rawQuery('PRAGMA table_info(conversations)');
+        final names = cols.map((c) => c['name']).toList();
+        expect(names.where((n) => n == 'deleted_at'), hasLength(1));
+      } finally {
+        await db.close();
+      }
+    });
+  });
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../domain/repositories/active_task_repository.dart';
 import '../../domain/repositories/api_config_repository.dart';
@@ -49,7 +50,7 @@ class AppDatabase {
 
     _db = await openDatabase(
       path,
-      version: 13,
+      version: 15,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -106,12 +107,15 @@ class AppDatabase {
         context_summary   TEXT,
         context_summary_upto_id INTEGER,
         context_summary_updated_at INTEGER,
+        sync_uuid     TEXT,
+        deleted_at    INTEGER,
         last_message  TEXT,
         updated_at    INTEGER NOT NULL,
         created_at    INTEGER NOT NULL
       )
     ''');
     await db.execute('CREATE INDEX idx_conversations_updated ON conversations(updated_at DESC)');
+    await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_sync_uuid ON conversations(sync_uuid)');
 
     await db.execute('''
       CREATE TABLE messages (
@@ -313,6 +317,55 @@ class AppDatabase {
     if (oldVersion < 13) {
       await _migrateV13(db);
     }
+    // version 13 -> 14：conversations 增加跨端同步唯一标识 sync_uuid
+    if (oldVersion < 14) {
+      await _migrateV14(db);
+    }
+    // version 14 -> 15：conversations 增加软删除时间戳 deleted_at（同步传播删除）
+    if (oldVersion < 15) {
+      await _migrateV15(db);
+    }
+  }
+
+  /// version 14 -> 15 迁移：`conversations` 幂等补齐 `deleted_at` 列。
+  Future<void> _migrateV15(Database db) async {
+    final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversations'");
+    if (tables.isEmpty) return;
+    final cols = await db.rawQuery('PRAGMA table_info(conversations)');
+    final existing = cols.map((c) => c['name'] as String).toSet();
+    if (!existing.contains('deleted_at')) {
+      await db.execute('ALTER TABLE conversations ADD COLUMN deleted_at INTEGER');
+    }
+  }
+
+  /// version 13 -> 14 迁移：`conversations` 幂等补齐 `sync_uuid` 列与唯一索引，
+  /// 并为历史会话回填 UUID，避免局域网双端同步时自增 id 撞号。
+  Future<void> _migrateV14(Database db) async {
+    final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversations'");
+    if (tables.isEmpty) return;
+    final cols = await db.rawQuery('PRAGMA table_info(conversations)');
+    final existing = cols.map((c) => c['name'] as String).toSet();
+    if (!existing.contains('sync_uuid')) {
+      await db.execute('ALTER TABLE conversations ADD COLUMN sync_uuid TEXT');
+    }
+    final rows = await db.query(
+      'conversations',
+      columns: ['id'],
+      where: "sync_uuid IS NULL OR sync_uuid = ''",
+    );
+    const uuidGen = Uuid();
+    for (final row in rows) {
+      await db.update(
+        'conversations',
+        {'sync_uuid': uuidGen.v4()},
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+    }
+    await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_sync_uuid ON conversations(sync_uuid)');
   }
 
   /// version 12 -> 13 迁移：`conversations` 幂等补齐上下文压缩摘要列

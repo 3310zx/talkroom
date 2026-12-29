@@ -1,5 +1,8 @@
 import '../../core/constants.dart';
+import '../../domain/models/conversation.dart';
 import '../../domain/models/message.dart';
+import '../../domain/repositories/api_config_repository.dart';
+import '../../domain/repositories/conversation_repository.dart';
 import '../../domain/repositories/device_repository.dart';
 import '../../domain/repositories/message_repository.dart';
 import '../../domain/repositories/settings_repository.dart';
@@ -15,7 +18,11 @@ class LocalServerService {
     required DeviceRepository devices,
     required MessageRepository messages,
     required SyncCursorRepository cursors,
+    ConversationRepository? conversations,
+    ApiConfigRepository? apiConfigs,
+    Future<String?> Function(String refKey)? readApiKey,
     void Function(ChatMessage message)? onMessagePersisted,
+    void Function(int clientCount)? onWsClientsChanged,
   });
 
   Future<String> getOrCreateServerDeviceId() =>
@@ -43,6 +50,8 @@ class LocalServerService {
 
   int get port => 0;
 
+  int get connectedClientCount => 0;
+
   Future<void> start({int port = AppConstants.defaultServerPort}) =>
       throw UnsupportedError('Web 平台不支持本地服务器');
 
@@ -52,4 +61,8 @@ class LocalServerService {
       throw UnsupportedError('Web 平台不支持本地服务器');
 
   Future<void> broadcastNewMessage(ChatMessage message) async {}
+
+  void notifyLocalMessageReady() {}
+
+  Future<void> broadcastConversation(Conversation conversation) async {}
 }

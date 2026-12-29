@@ -1,20 +1,41 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/utils.dart';
 import '../../domain/models/conversation.dart';
 import '../../domain/repositories/conversation_repository.dart';
 import 'database_provider.dart';
+import 'local_server_provider.dart';
+import 'sync_provider.dart';
+import 'cloud_sync_provider.dart';
 
 /// 会话列表状态（PRD 2.2：conversationsProvider）。
-final conversationsProvider =
+final StateNotifierProvider<ConversationsNotifier, List<Conversation>>
+    conversationsProvider =
     StateNotifierProvider<ConversationsNotifier, List<Conversation>>(
-  (ref) => ConversationsNotifier(ref.watch(appDatabaseProvider).conversationRepository),
+  (ref) => ConversationsNotifier(
+    ref.watch(appDatabaseProvider).conversationRepository,
+    onConversationChanged: (conversation) {
+      final server = ref.read(localServerServiceProvider);
+      if (server.isRunning && conversation != null) {
+        unawaited(server.broadcastConversation(conversation));
+      }
+      ref.read(syncEngineProvider).triggerSoon();
+      ref.read(cloudSyncServiceProvider).triggerSoon();
+    },
+  ),
 );
 
 class ConversationsNotifier extends StateNotifier<List<Conversation>> {
-  ConversationsNotifier(this._repository) : super(const []);
+  ConversationsNotifier(
+    this._repository, {
+    void Function(Conversation? conversation)? onConversationChanged,
+  })  : _onConversationChanged = onConversationChanged,
+        super(const []);
 
   final ConversationRepository _repository;
+  final void Function(Conversation? conversation)? _onConversationChanged;
 
   /// 公开只读快照（H1：页面 dispose 后通过缓存的 Notifier 读取当前状态，
   /// 避免直接访问受保护的 state 成员）。
@@ -57,17 +78,29 @@ class ConversationsNotifier extends StateNotifier<List<Conversation>> {
       Conversation(title: title, updatedAt: now, createdAt: now),
     );
     await load();
+    final created = await _repository.getById(id);
+    _onConversationChanged?.call(created);
     return id;
   }
 
   Future<void> update(Conversation conversation) async {
     await _repository.update(conversation);
     await load();
+    _onConversationChanged?.call(conversation);
   }
 
   Future<void> delete(int id) async {
-    await _repository.delete(id);
-    await load();
+    final existing = await _repository.getById(id);
+    if (existing != null) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final deleted = existing.copyWith(deletedAt: now, updatedAt: now);
+      await _repository.update(deleted);
+      await load();
+      _onConversationChanged?.call(deleted);
+    } else {
+      await _repository.delete(id);
+      await load();
+    }
   }
 
   /// 仅更新上下文压缩摘要三列（v1.2.25 / P1-02）。

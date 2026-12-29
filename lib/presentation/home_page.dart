@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -5,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../application/providers/active_task_scheduler_provider.dart';
 import '../application/providers/active_tasks_provider.dart';
 import '../application/providers/api_configs_provider.dart';
+import '../application/providers/cloud_sync_provider.dart';
 import '../application/providers/conversations_provider.dart';
 import '../application/providers/local_server_provider.dart';
 import '../application/providers/messages_provider.dart';
@@ -40,7 +43,8 @@ class HomePage extends ConsumerStatefulWidget {
   ConsumerState<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends ConsumerState<HomePage> {
+class _HomePageState extends ConsumerState<HomePage>
+    with WidgetsBindingObserver {
   /// 宽屏 Scaffold key：用于打开设置抽屉。
   final GlobalKey<ScaffoldState> _wideScaffoldKey = GlobalKey<ScaffoldState>();
 
@@ -60,6 +64,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (AppPlatform.isMacOS) {
       MenuCommandBus.register(MenuAction.about, _showAboutDialog);
       MenuCommandBus.register(MenuAction.settings, _openSettingsFromMenu);
@@ -178,18 +183,46 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final settings = ref.read(settingsProvider);
+      if (settings[AppConstants.settingSyncEnabled] == '1') {
+        unawaited(ref.read(syncEngineProvider).syncOnce());
+      }
+      if (settings[AppConstants.settingCloudSyncEnabled] == '1') {
+        unawaited(ref.read(cloudSyncServiceProvider).syncOnce());
+      }
+    }
+  }
+
   /// 客户端：已启用同步时恢复会话（WebSocket 实时 + 增量拉取）。
   Future<void> _maybeStartSyncEngine() async {
     final settings = ref.read(settingsProvider);
+    if (settings[AppConstants.settingCloudSyncEnabled] == '1') {
+      final cloud = ref.read(cloudSyncServiceProvider);
+      ref.read(cloudSyncStatusProvider.notifier).setConfig(
+            enabled: true,
+            url: settings[AppConstants.settingCloudSyncUrl] ?? '',
+          );
+      cloud.startAutoLoop();
+      unawaited(cloud.syncOnce());
+    }
     if (settings[AppConstants.settingSyncEnabled] != '1') return;
     final engine = ref.read(syncEngineProvider);
     await engine.startIfEnabled();
     ref.read(syncStatusProvider.notifier).setEnabled(true);
+    ref.read(syncStatusProvider.notifier).setEndpoint(
+          engine.activeHost,
+          engine.activePort,
+          usingFallback: engine.usingFallback,
+        );
     ref.read(syncStatusProvider.notifier).setConnected(engine.isConnected);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (AppPlatform.isMacOS) {
       MenuCommandBus.unregister(MenuAction.about);
       MenuCommandBus.unregister(MenuAction.settings);

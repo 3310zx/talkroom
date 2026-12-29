@@ -6,6 +6,9 @@ abstract class ConversationRepository {
   Future<List<Conversation>> getAll();
 
   Future<Conversation?> getById(int id);
+  Future<Conversation?> findBySyncUuid(String syncUuid);
+  Future<List<Conversation>> listUpdatedAfter(int updatedAtMs, {int limit = 200});
+  Future<String> ensureSyncUuid(int id);
   Future<int> insert(Conversation conversation);
   Future<void> update(Conversation conversation);
 

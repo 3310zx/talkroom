@@ -119,14 +119,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     }
 
-    testWidgets('H1：839dp 窄屏 NavigationBar，840dp 起宽屏 NavigationRail',
+    testWidgets('H1：599dp 窄屏 NavigationBar，600dp 起 NavigationRail',
         (tester) async {
       await pumpHome(tester);
-      await setWidth(tester, 839);
+      await setWidth(tester, 599);
       expect(find.byType(NavigationBar), findsOneWidget);
       expect(find.byType(NavigationRail), findsNothing);
 
-      await setWidth(tester, 840);
+      await setWidth(tester, 600);
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
 
@@ -167,20 +167,20 @@ void main() {
       await disposeHome(tester);
     });
 
-    testWidgets('M2：1200dp 起 NavigationRail 切换 extended，1100dp 保持紧凑',
+    testWidgets('M2：1440dp 起 NavigationRail 切换 extended，1200dp 保持紧凑',
         (tester) async {
       await pumpHome(tester);
-      await setWidth(tester, 1100);
-      expect(
-          tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
-          isNot(equals(true)),
-          reason: '1100dp 使用紧凑 rail');
-
       await setWidth(tester, 1200);
       expect(
           tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
+          isNot(equals(true)),
+          reason: '1200dp 三栏下使用紧凑 rail');
+
+      await setWidth(tester, 1440);
+      expect(
+          tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
           isTrue,
-          reason: '1200dp 使用 extended rail');
+          reason: '1440dp 起使用 extended rail');
 
       await disposeHome(tester);
     });

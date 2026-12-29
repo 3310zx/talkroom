@@ -7,50 +7,70 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants.dart';
+import '../../domain/models/conversation.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/sync_cursor.dart';
 import '../../domain/models/sync_device.dart';
+import '../../domain/repositories/api_config_repository.dart';
+import '../../domain/repositories/conversation_repository.dart';
 import '../../domain/repositories/device_repository.dart';
 import '../../domain/repositories/message_repository.dart';
 import '../../domain/repositories/settings_repository.dart';
 import '../../domain/repositories/sync_cursor_repository.dart';
 import '../sync/sync_json.dart';
+import 'lan_discovery.dart';
 import 'pair_guard.dart';
 import 'sync_conflict.dart';
 
 /// 局域网本地服务器（PRD 第 7 章，电脑端权威源）。
 ///
 /// 提供：
-/// - GET  /health        健康检查
-/// - GET  /v1/info       服务器信息（局域网 IP / server device id / 配对状态）
-/// - POST /v1/pair       设备配对（6 位配对码 + 防猜锁定，成功加入白名单）
-/// - POST /v1/sync       增量同步（基于各会话 server_id 游标）
-/// - POST /v1/messages   手机端批量上传新消息（服务端裁决冲突并分配 server_id）
-/// - WS   /v1/ws         实时推送通道（新消息 / 主动消息即时广播给在线客户端）
+/// - GET  /health           健康检查
+/// - GET  /v1/info          服务器信息（局域网 IP / server device id / 配对状态）
+/// - POST /v1/pair          设备配对（6 位配对码 + 防猜锁定，成功加入白名单）
+/// - POST /v1/conversations 会话元数据双向增量同步（基于 sync_uuid）
+/// - POST /v1/sync          增量同步（会话元数据 + 基于 server_id 游标的消息）
+/// - POST /v1/messages      手机端批量上传新消息（服务端裁决冲突并分配 server_id）
+/// - POST /v1/config/export 导出已启用 API 配置（需已配对鉴权，供手机一键导入）
+/// - WS   /v1/ws            鉴权后的实时推送通道（支持 ping/pong 心跳）
 class LocalServerService {
   LocalServerService({
     required SettingsRepository settings,
     required DeviceRepository devices,
     required MessageRepository messages,
     required SyncCursorRepository cursors,
+    ConversationRepository? conversations,
+    ApiConfigRepository? apiConfigs,
+    Future<String?> Function(String refKey)? readApiKey,
     void Function(ChatMessage message)? onMessagePersisted,
+    void Function(int clientCount)? onWsClientsChanged,
   })  : _settings = settings,
         _devices = devices,
         _messages = messages,
         _cursors = cursors,
-        _onMessagePersisted = onMessagePersisted;
+        _conversations = conversations,
+        _apiConfigs = apiConfigs,
+        _readApiKey = readApiKey,
+        _onMessagePersisted = onMessagePersisted,
+        _onWsClientsChanged = onWsClientsChanged;
 
   final SettingsRepository _settings;
   final DeviceRepository _devices;
   final MessageRepository _messages;
   final SyncCursorRepository _cursors;
+  final ConversationRepository? _conversations;
+  final ApiConfigRepository? _apiConfigs;
+  final Future<String?> Function(String refKey)? _readApiKey;
   final void Function(ChatMessage message)? _onMessagePersisted;
+  final void Function(int clientCount)? _onWsClientsChanged;
 
   HttpServer? _httpServer;
+  RawDatagramSocket? _discoverySocket;
   final _wsClients = <WebSocket>{};
   final _pairGuard = PairGuard();
   bool _stopping = false;
   Timer? _finalizeTimer;
+  Timer? _notifyFinalizeTimer;
 
   /// 防重入：正在启动过程中再次调用 start() 时复用同一 Future，
   /// 避免并发启动对同一 (0.0.0.0, port) 重复 bind 触发
@@ -146,6 +166,8 @@ class LocalServerService {
 
   int get port => _httpServer?.port ?? 0;
 
+  int get connectedClientCount => _wsClients.length;
+
   /// 启动服务器（HTTP + WebSocket 同一端口）。
   ///
   /// 幂等：已运行或正在启动中时直接复用，不重复 bind；
@@ -167,6 +189,7 @@ class LocalServerService {
     _stopping = false;
     server.listen(_onRequest);
     await getOrCreateServerDeviceId();
+    unawaited(_startDiscoveryResponder());
     // 同步周期兜底：电脑端新消息落库后由本定时器固化 server_id 并广播，
     // 保证不依赖 UI 操作也能被手机端增量拉取 / 实时推送。
     _finalizeTimer?.cancel();
@@ -182,10 +205,45 @@ class LocalServerService {
     );
   }
 
+  Future<void> _startDiscoveryResponder() async {
+    try {
+      final sock = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        talkroomDiscoveryPort,
+        reuseAddress: true,
+      );
+      _discoverySocket = sock;
+      sock.listen((event) async {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock.receive();
+        if (dg == null) return;
+        try {
+          final text = utf8.decode(dg.data).trim();
+          if (text != talkroomDiscoverProbe) return;
+          final reply = jsonEncode({
+            'service': 'llm_chat_local_server',
+            'protocol_version': 2,
+            'port': port,
+            'server_device_id': await getOrCreateServerDeviceId(),
+          });
+          sock.send(utf8.encode(reply), dg.address, dg.port);
+        } catch (_) {
+          // 忽略异常探测包
+        }
+      });
+    } catch (_) {
+      // UDP 发现端口被占用或沙箱禁止时不影响 HTTP/WS 服务运行
+    }
+  }
+
   Future<void> stop() async {
     _stopping = true;
     _finalizeTimer?.cancel();
     _finalizeTimer = null;
+    _notifyFinalizeTimer?.cancel();
+    _notifyFinalizeTimer = null;
+    _discoverySocket?.close();
+    _discoverySocket = null;
     for (final ws in List<WebSocket>.from(_wsClients)) {
       await ws.close(WebSocketStatus.normalClosure);
     }
@@ -195,8 +253,21 @@ class LocalServerService {
   }
 
   Future<void> _onRequest(HttpRequest req) async {
-    // WebSocket 通道先行接管
+    // WebSocket 通道先行接管（v2：强制校验 device_id + device_token）
     if (req.uri.path == '/v1/ws' && req.method == 'GET') {
+      final deviceId = req.uri.queryParameters['device_id'] ??
+          req.headers.value('x-device-id');
+      final token = req.uri.queryParameters['device_token'] ??
+          req.headers.value('x-device-token');
+      final device = await _authenticateCredentials(deviceId, token);
+      if (device == null) {
+        req.response.statusCode = HttpStatus.unauthorized;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'error': 'unauthorized', 'message': 'WebSocket 未授权，请重新配对'}));
+        await req.response.close();
+        return;
+      }
+      await _devices.touch(device.deviceId, DateTime.now().millisecondsSinceEpoch);
       try {
         final ws = await WebSocketTransformer.upgrade(req);
         _registerWs(ws);
@@ -246,8 +317,10 @@ class LocalServerService {
     ..get('/health', _healthHandler)
     ..get('/v1/info', _infoHandler)
     ..post('/v1/pair', _pairHandler)
+    ..post('/v1/conversations', _conversationsHandler)
     ..post('/v1/sync', _syncHandler)
-    ..post('/v1/messages', _messagesHandler);
+    ..post('/v1/messages', _messagesHandler)
+    ..post('/v1/config/export', _configExportHandler);
 
   Response _healthHandler(Request request) {
     return Response.ok(
@@ -262,6 +335,8 @@ class LocalServerService {
     return _jsonResponse({
       'status': 'ok',
       'service': 'llm_chat_local_server',
+      'protocol_version': 2,
+      'connected_clients': _wsClients.length,
       'lan_ips': ips,
       ...info,
     });
@@ -316,6 +391,108 @@ class LocalServerService {
     });
   }
 
+  // ---- 会话元数据同步（v2：sync_uuid） ----
+
+  Future<Response> _conversationsHandler(Request request) async {
+    final body = await _readJson(request);
+    if (body == null) return _error('bad_request', 'JSON 解析失败', 400);
+    final device = await _authenticate(body);
+    if (device == null) return _error('unauthorized', '设备未授权，请重新配对。', 401);
+    await _devices.touch(device.deviceId, DateTime.now().millisecondsSinceEpoch);
+
+    final convRepo = _conversations;
+    if (convRepo == null) {
+      return _jsonResponse({'ok': true, 'conversations': const [], 'server_time': DateTime.now().millisecondsSinceEpoch});
+    }
+
+    final rawList = body['conversations'];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final incoming = conversationFromSyncJson(item.cast<String, Object?>());
+        final uuid = incoming.syncUuid;
+        if (uuid == null || uuid.isEmpty) continue;
+        final existing = await convRepo.findBySyncUuid(uuid);
+        if (existing == null) {
+          final id = await convRepo.insert(incoming);
+          final saved = await convRepo.getById(id);
+          if (saved != null) await broadcastConversation(saved);
+        } else if (incoming.updatedAt > existing.updatedAt) {
+          final merged = existing.copyWith(
+            deletedAt: incoming.deletedAt,
+            clearDeletedAt: incoming.deletedAt == null,
+            title: incoming.title,
+            modelId: incoming.modelId,
+            systemPrompt: incoming.systemPrompt,
+            temperature: incoming.temperature,
+            maxTokens: incoming.maxTokens,
+            topP: incoming.topP,
+            frequencyPenalty: incoming.frequencyPenalty,
+            presencePenalty: incoming.presencePenalty,
+            pinned: incoming.pinned,
+            archived: incoming.archived,
+            lastMessage: incoming.lastMessage,
+            updatedAt: incoming.updatedAt,
+          );
+          await convRepo.update(merged);
+          await broadcastConversation(merged);
+        }
+      }
+    }
+
+    final since = (body['since'] as num?)?.toInt() ?? 0;
+    final updated = await convRepo.listUpdatedAfter(since);
+    final out = <Map<String, Object?>>[];
+    for (final c in updated) {
+      final uuid = (c.syncUuid != null && c.syncUuid!.isNotEmpty)
+          ? c.syncUuid!
+          : (c.id != null ? await convRepo.ensureSyncUuid(c.id!) : '');
+      if (uuid.isEmpty) continue;
+      out.add(conversationToSyncJson(c.copyWith(syncUuid: uuid)));
+    }
+    return _jsonResponse({
+      'ok': true,
+      'conversations': out,
+      'server_time': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  // ---- API 配置导出（需已配对鉴权） ----
+
+  Future<Response> _configExportHandler(Request request) async {
+    final body = await _readJson(request);
+    if (body == null) return _error('bad_request', 'JSON 解析失败', 400);
+    final device = await _authenticate(body);
+    if (device == null) return _error('unauthorized', '设备未授权，请重新配对。', 401);
+    await _devices.touch(device.deviceId, DateTime.now().millisecondsSinceEpoch);
+
+    final repo = _apiConfigs;
+    if (repo == null) {
+      return _jsonResponse({'ok': true, 'configs': const []});
+    }
+    final all = await repo.getAll();
+    final out = <Map<String, Object?>>[];
+    for (final cfg in all.where((e) => e.enabled)) {
+      String? apiKey;
+      if (_readApiKey != null && cfg.apiKeyRef.isNotEmpty) {
+        apiKey = await _readApiKey(cfg.apiKeyRef);
+      }
+      out.add({
+        'name': cfg.name,
+        'base_url': cfg.baseUrl,
+        'model_ids': cfg.modelIds,
+        'enabled': cfg.enabled,
+        'favorite': cfg.favorite,
+        'api_key': apiKey ?? '',
+      });
+    }
+    return _jsonResponse({
+      'ok': true,
+      'configs': out,
+      'server_time': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
   // ---- 同步 ----
 
   Future<Response> _syncHandler(Request request) async {
@@ -325,6 +502,26 @@ class LocalServerService {
     if (device == null) return _error('unauthorized', '设备未授权，请重新配对。', 401);
     await _devices.touch(device.deviceId, DateTime.now().millisecondsSinceEpoch);
 
+    final convRepo = _conversations;
+    final convUuidById = <int, String>{};
+    final convIdByUuid = <String, int>{};
+    final conversationsOut = <Map<String, Object?>>[];
+    if (convRepo != null) {
+      final allConvs = await convRepo.getAll();
+      final convSince = (body['conversations_since'] as num?)?.toInt();
+      for (final c in allConvs) {
+        if (c.id == null) continue;
+        final uuid = (c.syncUuid != null && c.syncUuid!.isNotEmpty)
+            ? c.syncUuid!
+            : await convRepo.ensureSyncUuid(c.id!);
+        convUuidById[c.id!] = uuid;
+        convIdByUuid[uuid] = c.id!;
+        if (convSince != null && c.updatedAt > convSince) {
+          conversationsOut.add(conversationToSyncJson(c.copyWith(syncUuid: uuid)));
+        }
+      }
+    }
+
     final cursors = <int, int>{};
     final rawCursors = body['cursors'];
     if (rawCursors is Map) {
@@ -332,6 +529,17 @@ class LocalServerService {
         final convId = int.tryParse('$k');
         final cursor = int.tryParse('$v');
         if (convId != null && cursor != null) cursors[convId] = cursor;
+      });
+    }
+    final rawUuidCursors = body['cursors_by_uuid'];
+    if (rawUuidCursors is Map && convRepo != null) {
+      rawUuidCursors.forEach((k, v) {
+        final uuid = '$k';
+        final cursor = int.tryParse('$v');
+        final convId = convIdByUuid[uuid];
+        if (convId != null && cursor != null) {
+          cursors[convId] = cursor;
+        }
       });
     }
 
@@ -346,7 +554,10 @@ class LocalServerService {
       );
       var lastServerId = after;
       for (final m in batch) {
-        messagesOut.add(toSyncJson(m));
+        messagesOut.add(toSyncJson(
+          m,
+          conversationSyncUuid: convUuidById[m.conversationId],
+        ));
         if ((m.serverId ?? 0) > lastServerId) lastServerId = m.serverId ?? 0;
       }
       await _cursors.setCursor(SyncCursor(
@@ -359,6 +570,7 @@ class LocalServerService {
 
     return _jsonResponse({
       'ok': true,
+      'conversations': conversationsOut,
       'messages': messagesOut,
       'server_time': now,
     });
@@ -378,13 +590,24 @@ class LocalServerService {
 
     // 先做幂等过滤：同设备同客户端时间戳的已存在消息跳过
     final incoming = <ChatMessage>[];
+    final incomingConvUuid = <int, String>{};
+    final convRepo = _conversations;
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final item in raw) {
       if (item is! Map) continue;
-      final m = fromSyncJson(item.cast<String, Object?>());
+      final casted = item.cast<String, Object?>();
+      var m = fromSyncJson(casted);
       if (m.createdAt <= 0) continue;
       final dup = await _messages.existsByDeviceAndClientTs(device.deviceId, m.createdAt);
       if (dup) continue;
+      final convUuid = casted['conversation_sync_uuid'] as String?;
+      if (convUuid != null && convUuid.isNotEmpty && convRepo != null) {
+        final conv = await convRepo.findBySyncUuid(convUuid);
+        if (conv?.id != null) {
+          m = m.copyWith(conversationId: conv!.id!);
+          incomingConvUuid[m.createdAt] = convUuid;
+        }
+      }
       // 服务端统一使用白名单设备的 device_id，避免伪造
       incoming.add(m.copyWith(deviceId: device.deviceId, updatedAt: now));
     }
@@ -406,12 +629,19 @@ class LocalServerService {
         .map((m) => {
               'client_ts': m.createdAt,
               'server_id': m.serverId,
+              if (incomingConvUuid[m.createdAt] != null)
+                'conversation_sync_uuid': incomingConvUuid[m.createdAt],
             })
         .toList();
 
     for (final m in inserted) {
       _onMessagePersisted?.call(m);
-      await _broadcast({'type': 'message', 'message': toSyncJson(m)});
+      final uuid = incomingConvUuid[m.createdAt] ??
+          (convRepo != null ? await _safeEnsureUuid(convRepo, m.conversationId) : null);
+      await _broadcast({
+        'type': 'message',
+        'message': toSyncJson(m, conversationSyncUuid: uuid),
+      });
     }
 
     return _jsonResponse({
@@ -427,40 +657,115 @@ class LocalServerService {
   /// 调用时机：电脑端新消息落库后 / 同步周期内兜底调用。
   Future<List<ChatMessage>> finalizeLocalMessages() async {
     final finalized = await _messages.finalizeLocalMessages();
+    final convRepo = _conversations;
     for (final m in finalized) {
       _onMessagePersisted?.call(m);
-      await _broadcast({'type': 'message', 'message': toSyncJson(m)});
+      final uuid = convRepo != null
+          ? await _safeEnsureUuid(convRepo, m.conversationId)
+          : null;
+      await _broadcast({
+        'type': 'message',
+        'message': toSyncJson(m, conversationSyncUuid: uuid),
+      });
     }
     return finalized;
   }
 
   /// 主动向所有在线客户端推送消息（主动消息完成后可调用）。
   Future<void> broadcastNewMessage(ChatMessage message) async {
-    await _broadcast({'type': 'message', 'message': toSyncJson(message)});
+    final convRepo = _conversations;
+    final uuid = convRepo != null
+        ? await _safeEnsureUuid(convRepo, message.conversationId)
+        : null;
+    await _broadcast({
+      'type': 'message',
+      'message': toSyncJson(message, conversationSyncUuid: uuid),
+    });
+  }
+
+  /// 事件驱动：电脑端新消息落库后立即安排固化 server_id 并广播（防抖 200ms），
+  /// 取代原本干等 30 秒周期定时器，将双端延迟压到亚秒级。
+  void notifyLocalMessageReady() {
+    if (!isRunning || _stopping) return;
+    _notifyFinalizeTimer?.cancel();
+    _notifyFinalizeTimer = Timer(const Duration(milliseconds: 200), () {
+      unawaited(finalizeLocalMessages().catchError((_) => <ChatMessage>[]));
+    });
+  }
+
+  /// 事件驱动：电脑端会话新增/重命名/置顶/归档/软删除后立即广播给在线手机端。
+  Future<void> broadcastConversation(Conversation conversation) async {
+    if (!isRunning || _wsClients.isEmpty) return;
+    final convRepo = _conversations;
+    final uuid = (conversation.syncUuid != null && conversation.syncUuid!.isNotEmpty)
+        ? conversation.syncUuid!
+        : (convRepo != null && conversation.id != null
+            ? await _safeEnsureUuid(convRepo, conversation.id!)
+            : null);
+    if (uuid == null || uuid.isEmpty) return;
+    await _broadcast({
+      'type': 'conversation',
+      'conversation': conversationToSyncJson(conversation.copyWith(syncUuid: uuid)),
+    });
+  }
+
+  Future<String?> _safeEnsureUuid(
+    ConversationRepository repo,
+    int conversationId,
+  ) async {
+    try {
+      return await repo.ensureSyncUuid(conversationId);
+    } catch (_) {
+      return null;
+    }
   }
 
   // ---- WebSocket ----
 
   void _registerWs(WebSocket ws) {
     _wsClients.add(ws);
+    _onWsClientsChanged?.call(_wsClients.length);
     ws.listen(
-      (_) {
-        // 客户端通常不发上行数据；忽略内容
+      (raw) {
+        if (raw is String) {
+          try {
+            final data = jsonDecode(raw);
+            if (data is Map && data['type'] == 'ping') {
+              ws.add(jsonEncode({
+                'type': 'pong',
+                'server_time': DateTime.now().millisecondsSinceEpoch,
+              }));
+            }
+          } catch (_) {
+            // 忽略非法帧
+          }
+        }
       },
-      onDone: () => _wsClients.remove(ws),
-      onError: (_) => _wsClients.remove(ws),
+      onDone: () {
+        _wsClients.remove(ws);
+        _onWsClientsChanged?.call(_wsClients.length);
+      },
+      onError: (_) {
+        _wsClients.remove(ws);
+        _onWsClientsChanged?.call(_wsClients.length);
+      },
       cancelOnError: true,
     );
   }
 
   Future<void> _broadcast(Map<String, Object?> payload) async {
     final text = jsonEncode(payload);
+    var changed = false;
     for (final ws in List<WebSocket>.from(_wsClients)) {
       if (ws.readyState == WebSocket.open) {
         ws.add(text);
       } else {
         _wsClients.remove(ws);
+        changed = true;
       }
+    }
+    if (changed) {
+      _onWsClientsChanged?.call(_wsClients.length);
     }
   }
 
@@ -477,10 +782,22 @@ class LocalServerService {
     }
   }
 
-  Future<SyncDevice?> _authenticate(Map<String, dynamic> body) async {
+  Future<SyncDevice?> _authenticate(Map<String, dynamic> body) {
     final deviceId = body['device_id'] as String?;
     final token = body['device_token'] as String?;
-    if (deviceId == null || token == null) return null;
+    return _authenticateCredentials(deviceId, token);
+  }
+
+  Future<SyncDevice?> _authenticateCredentials(
+    String? deviceId,
+    String? token,
+  ) async {
+    if (deviceId == null ||
+        deviceId.isEmpty ||
+        token == null ||
+        token.isEmpty) {
+      return null;
+    }
     final device = await _devices.findByDeviceId(deviceId);
     if (device == null || !device.isTrusted || device.token != token) return null;
     return device;

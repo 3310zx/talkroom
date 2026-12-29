@@ -231,6 +231,33 @@ class _FakeConversationRepository implements ConversationRepository {
   }
 
   @override
+  Future<Conversation?> findBySyncUuid(String syncUuid) async {
+    for (final item in _items) {
+      if (item.syncUuid == syncUuid) return item;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<Conversation>> listUpdatedAfter(
+    int updatedAtMs, {
+    int limit = 200,
+  }) async {
+    return _items.where((e) => e.updatedAt > updatedAtMs).take(limit).toList();
+  }
+
+  @override
+  Future<String> ensureSyncUuid(int id) async {
+    final i = _items.indexWhere((e) => e.id == id);
+    if (i >= 0 && (_items[i].syncUuid?.isNotEmpty ?? false)) {
+      return _items[i].syncUuid!;
+    }
+    final uuid = 'fake-uuid-$id';
+    if (i >= 0) _items[i] = _items[i].copyWith(syncUuid: uuid);
+    return uuid;
+  }
+
+  @override
   Future<int> insert(Conversation conversation) async {
     _seq++;
     final now = DateTime.now().millisecondsSinceEpoch;

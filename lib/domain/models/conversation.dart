@@ -31,12 +31,20 @@ class Conversation {
   /// 摘要最后更新时间（毫秒时间戳）。
   final int? contextSummaryUpdatedAt;
 
+  /// 跨端同步唯一标识（DB version 14 起；避免双端本地自增 id 冲突）
+  final String? syncUuid;
+
+  /// 软删除时间戳（毫秒；DB version 15 起，用于跨端同步传播删除操作）
+  final int? deletedAt;
+
   final String lastMessage;
   final int updatedAt;
   final int createdAt;
 
   const Conversation({
     this.id,
+    this.syncUuid,
+    this.deletedAt,
     this.title = '新会话',
     this.apiConfigId,
     this.modelId,
@@ -61,6 +69,9 @@ class Conversation {
   /// （普通 copyWith 无法用 null 覆盖已有值）。
   Conversation copyWith({
     int? id,
+    String? syncUuid,
+    int? deletedAt,
+    bool clearDeletedAt = false,
     String? title,
     int? apiConfigId,
     String? modelId,
@@ -83,6 +94,8 @@ class Conversation {
   }) {
     return Conversation(
       id: id ?? this.id,
+      syncUuid: syncUuid ?? this.syncUuid,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       title: title ?? this.title,
       apiConfigId: apiConfigId ?? this.apiConfigId,
       modelId: modelId ?? this.modelId,
@@ -112,6 +125,8 @@ class Conversation {
   Map<String, Object?> toMap() {
     return {
       'id': id,
+      'sync_uuid': syncUuid,
+      'deleted_at': deletedAt,
       'title': title,
       'api_config_id': apiConfigId,
       'model_id': modelId,
@@ -136,6 +151,8 @@ class Conversation {
   factory Conversation.fromMap(Map<String, Object?> map) {
     return Conversation(
       id: map['id'] as int?,
+      syncUuid: map['sync_uuid'] as String?,
+      deletedAt: map['deleted_at'] as int?,
       title: map['title'] as String? ?? '新会话',
       apiConfigId: map['api_config_id'] as int?,
       modelId: map['model_id'] as String?,
@@ -161,6 +178,8 @@ class Conversation {
   Conversation clearedParamOverrides() {
     return Conversation(
       id: id,
+      syncUuid: syncUuid,
+      deletedAt: deletedAt,
       title: title,
       apiConfigId: apiConfigId,
       modelId: modelId,

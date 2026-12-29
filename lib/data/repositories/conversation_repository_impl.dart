@@ -1,3 +1,5 @@
+import 'package:uuid/uuid.dart';
+
 import '../../domain/models/conversation.dart';
 import '../../domain/repositories/conversation_repository.dart';
 import '../database/app_database.dart';
@@ -12,6 +14,7 @@ class ConversationRepositoryImpl implements ConversationRepository {
   Future<List<Conversation>> getAll() async {
     final rows = await _appDatabase.db.query(
       'conversations',
+      where: 'deleted_at IS NULL OR deleted_at = 0',
       orderBy: 'pinned DESC, updated_at DESC',
     );
     return rows.map(Conversation.fromMap).toList();
@@ -30,8 +33,56 @@ class ConversationRepositoryImpl implements ConversationRepository {
   }
 
   @override
+  Future<Conversation?> findBySyncUuid(String syncUuid) async {
+    final rows = await _appDatabase.db.query(
+      'conversations',
+      where: 'sync_uuid = ?',
+      whereArgs: [syncUuid],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return Conversation.fromMap(rows.first);
+  }
+
+  @override
+  Future<List<Conversation>> listUpdatedAfter(
+    int updatedAtMs, {
+    int limit = 200,
+  }) async {
+    final rows = await _appDatabase.db.query(
+      'conversations',
+      where: 'updated_at > ?',
+      whereArgs: [updatedAtMs],
+      orderBy: 'updated_at ASC, id ASC',
+      limit: limit,
+    );
+    return rows.map(Conversation.fromMap).toList();
+  }
+
+  @override
+  Future<String> ensureSyncUuid(int id) async {
+    final existing = await getById(id);
+    if (existing?.syncUuid != null && existing!.syncUuid!.isNotEmpty) {
+      return existing.syncUuid!;
+    }
+    final uuid = const Uuid().v4();
+    await _appDatabase.db.update(
+      'conversations',
+      {'sync_uuid': uuid},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    return uuid;
+  }
+
+  @override
   Future<int> insert(Conversation conversation) async {
-    return _appDatabase.db.insert('conversations', conversation.toMap()..remove('id'));
+    final map = conversation.toMap()..remove('id');
+    final uuid = map['sync_uuid'] as String?;
+    if (uuid == null || uuid.isEmpty) {
+      map['sync_uuid'] = const Uuid().v4();
+    }
+    return _appDatabase.db.insert('conversations', map);
   }
 
   @override

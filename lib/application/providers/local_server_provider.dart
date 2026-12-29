@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/sync_device.dart';
 import '../../services/local_server/local_server_service.dart';
 import 'database_provider.dart';
@@ -13,6 +14,9 @@ final localServerServiceProvider = Provider<LocalServerService>(
       devices: db.deviceRepository,
       messages: db.messageRepository,
       cursors: db.syncCursorRepository,
+      conversations: db.conversationRepository,
+      apiConfigs: db.apiConfigRepository,
+      readApiKey: ApiKeyStore.read,
     );
   },
 );

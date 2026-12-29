@@ -38,6 +38,13 @@ class _IoSyncSocket implements SyncSocketConnection {
   }
 
   @override
+  void send(String data) {
+    if (isOpen) {
+      _ws.add(data);
+    }
+  }
+
+  @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;

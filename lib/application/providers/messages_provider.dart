@@ -5,17 +5,37 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/message.dart';
 import '../../domain/repositories/message_repository.dart';
 import 'database_provider.dart';
+import 'local_server_provider.dart';
+import 'sync_provider.dart';
+import 'cloud_sync_provider.dart';
 
 /// 消息列表状态（PRD 2.2：messagesProvider，按会话维度加载）。
-final messagesProvider =
+final StateNotifierProvider<MessagesNotifier, List<ChatMessage>>
+    messagesProvider =
     StateNotifierProvider<MessagesNotifier, List<ChatMessage>>(
-  (ref) => MessagesNotifier(ref.watch(appDatabaseProvider).messageRepository),
+  (ref) => MessagesNotifier(
+    ref.watch(appDatabaseProvider).messageRepository,
+    onMessagePersisted: (message) {
+      if (message.status == 'streaming') return;
+      final server = ref.read(localServerServiceProvider);
+      if (server.isRunning) {
+        server.notifyLocalMessageReady();
+      }
+      ref.read(syncEngineProvider).triggerSoon();
+      ref.read(cloudSyncServiceProvider).triggerSoon();
+    },
+  ),
 );
 
 class MessagesNotifier extends StateNotifier<List<ChatMessage>> {
-  MessagesNotifier(this._repository) : super(const []);
+  MessagesNotifier(
+    this._repository, {
+    void Function(ChatMessage message)? onMessagePersisted,
+  })  : _onMessagePersisted = onMessagePersisted,
+        super(const []);
 
   final MessageRepository _repository;
+  final void Function(ChatMessage message)? _onMessagePersisted;
 
   /// v1.2.20：流式增量合并节流。SSE 片段到达频率远高于渲染帧率，
   /// 每次 append 都触发 state 复制 + 列表重建 + MarkdownBody 重解析是
@@ -40,7 +60,9 @@ class MessagesNotifier extends StateNotifier<List<ChatMessage>> {
   /// 插入消息并返回落库后的真实 id（用于流式占位消息的后续更新）。
   Future<int> add(ChatMessage message) async {
     final id = await _repository.insert(message);
-    state = [...state, message.copyWith(id: id)];
+    final saved = message.copyWith(id: id);
+    state = [...state, saved];
+    _onMessagePersisted?.call(saved);
     return id;
   }
 
@@ -50,6 +72,7 @@ class MessagesNotifier extends StateNotifier<List<ChatMessage>> {
       for (final m in state)
         if (m.id == message.id) message else m,
     ];
+    _onMessagePersisted?.call(message);
   }
 
   /// 追加流式增量片段（骨架预留；完整流式见 lib/services/llm_client.dart）

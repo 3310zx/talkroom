@@ -16,6 +16,7 @@ import '../../core/md1_tokens.dart';
 import '../../core/param_presets.dart';
 import '../../core/theme.dart';
 import '../../data/preset_providers.dart';
+import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/active_task.dart';
 import '../../domain/models/active_task_schedule.dart';
 import '../../domain/models/api_config.dart';
@@ -23,6 +24,7 @@ import '../../domain/models/memory_item.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/prompt_template.dart';
 import '../../services/context_compressor.dart';
+import '../../services/provider_balance_service.dart';
 import '../../services/update_service.dart';
 import '../about/about_page.dart';
 import '../active_tasks/active_task_edit_page.dart';
@@ -30,6 +32,7 @@ import '../active_tasks/active_task_log_page.dart';
 import '../api_config/api_config_detail_page.dart';
 import '../desktop/desktop_split_handle.dart';
 import '../desktop/macos_update_dialog.dart';
+import '../widgets/provider_brand_icon.dart';
 import 'backup_section.dart';
 
 /// Talkroom macOS 桌面端设置页（左侧分类导航 + 右侧详情面板）。
@@ -763,37 +766,79 @@ class _AppearanceSeedRow extends ConsumerWidget {
 
 // ── API 服务 ─────────────────────────────────────────────────────
 
-class _ApiPanel extends ConsumerWidget {
+class _ApiPanel extends ConsumerStatefulWidget {
   const _ApiPanel();
 
-  static Color _colorFor(String name) {
-    const palette = [
-      Color(0xFFE67E22),
-      Color(0xFF4285F4),
-      Color(0xFF8E44AD),
-      Color(0xFF07C160),
-      Color(0xFFE74C3C),
-      Color(0xFF16A085),
-      Color(0xFF34495E),
-      Color(0xFFD35400),
-    ];
-    if (name.isEmpty) return palette[0];
-    return palette[name.hashCode.abs() % palette.length];
+  @override
+  ConsumerState<_ApiPanel> createState() => _ApiPanelState();
+}
+
+class _ApiPanelState extends ConsumerState<_ApiPanel> {
+  final ProviderBalanceService _balanceService = ProviderBalanceService();
+  final Map<int, ProviderBalance> _balances = {};
+  final Set<int> _loadingIds = {};
+  bool _refreshingAll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshAllBalances();
+    });
   }
 
-  String _initialFor(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '?';
-    return trimmed.characters.first.toUpperCase();
+  Future<void> _refreshBalance(ApiConfig config) async {
+    final id = config.id;
+    if (id == null) return;
+    if (mounted) setState(() => _loadingIds.add(id));
+    try {
+      final apiKey = config.apiKeyRef.isEmpty
+          ? ''
+          : (await ApiKeyStore.read(config.apiKeyRef) ?? '');
+      final result = await _balanceService.fetchBalance(
+        baseUrl: config.baseUrl,
+        apiKey: apiKey,
+      );
+      if (!mounted) return;
+      setState(() => _balances[id] = result);
+    } finally {
+      if (mounted) setState(() => _loadingIds.remove(id));
+    }
+  }
+
+  Future<void> _refreshAllBalances() async {
+    if (_refreshingAll) return;
+    final configs = ref.read(apiConfigsProvider);
+    if (configs.isEmpty) return;
+    setState(() => _refreshingAll = true);
+    try {
+      await Future.wait(configs.map(_refreshBalance));
+    } finally {
+      if (mounted) setState(() => _refreshingAll = false);
+    }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final apiConfigs = ref.watch(apiConfigsProvider);
     final colorScheme = Theme.of(context).colorScheme;
     return _PanelScaffold(
       title: 'API 服务',
       actions: [
+        if (apiConfigs.isNotEmpty) ...[
+          OutlinedButton.icon(
+            onPressed: _refreshingAll ? null : _refreshAllBalances,
+            icon: _refreshingAll
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.account_balance_wallet_outlined, size: 16),
+            label: Text(_refreshingAll ? '查询中…' : '刷新余额'),
+          ),
+          const SizedBox(width: 8),
+        ],
         FilledButton.tonalIcon(
           onPressed: () => _showAddSheet(context, ref),
           icon: const Icon(Icons.add, size: 18),
@@ -853,17 +898,10 @@ class _ApiPanel extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 16,
-                backgroundColor: _colorFor(config.name),
-                child: Text(
-                  _initialFor(config.name),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
+              ProviderBrandIcon(
+                name: config.name,
+                baseUrl: config.baseUrl,
+                size: 32,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -913,11 +951,63 @@ class _ApiPanel extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: 8),
+              if (config.id != null) _buildBalanceBadge(context, config),
+              const SizedBox(width: 4),
               TextButton(
                 onPressed: () => _openDetail(context, config),
                 child: const Text('编辑'),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBalanceBadge(BuildContext context, ApiConfig config) {
+    final id = config.id!;
+    if (_loadingIds.contains(id)) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 8),
+        child: SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    final balance = _balances[id];
+    if (balance == null) {
+      return IconButton(
+        tooltip: '查询实时余额',
+        icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
+        onPressed: () => _refreshBalance(config),
+      );
+    }
+    final color = switch (balance.status) {
+      BalanceStatus.ok || BalanceStatus.localFree => const Color(0xFF07C160),
+      BalanceStatus.unsupported => Theme.of(context).colorScheme.onSurfaceVariant,
+      BalanceStatus.missingKey || BalanceStatus.error =>
+        Theme.of(context).colorScheme.error,
+    };
+    return Tooltip(
+      message: balance.detail ?? balance.label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _refreshBalance(config),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            balance.label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
           ),
         ),
       ),
@@ -954,18 +1044,11 @@ class _ApiPanel extends ConsumerWidget {
             children: [
               for (final preset in presetProviders)
                 ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: Color(preset.brandColorArgb),
-                    child: Text(
-                      preset.name.isEmpty
-                          ? '?'
-                          : preset.name.trim().characters.first.toUpperCase(),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
+                  leading: ProviderBrandIcon(
+                    name: preset.name,
+                    baseUrl: preset.baseUrl,
+                    iconKey: preset.iconKey,
+                    size: 32,
                   ),
                   title: Text(preset.name),
                   subtitle: Text(
@@ -2150,16 +2233,18 @@ class _LocalServerPanelState extends ConsumerState<_LocalServerPanel> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          status == null ? '本地服务器未启动' : '运行中 · 端口 ${status.port}',
+                          status == null
+                              ? '本地服务器未启动'
+                              : '运行中 · 端口 ${status.port} · 协议 v2',
                           style: const TextStyle(
                               fontSize: 14, fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           status == null
-                              ? '电脑端作为权威源集中存储聊天记录，手机可同一局域网连接'
+                              ? '电脑端作为权威源集中存储会话、消息与附件，支持局域网自动发现与 API 配置一键导入'
                               : '启动时间：${_formatDateTime(status.startedAt)}'
-                                    '\n已配对设备：${status.pairedDevices} 台'
+                                    '\n已配对设备：${status.pairedDevices} 台 · 在线连接：${ref.read(localServerServiceProvider).connectedClientCount}'
                                     '${status.pairLocked ? '\n⚠️ 配对码已锁定（错误次数过多）' : ''}',
                           style: TextStyle(
                             fontSize: 12,

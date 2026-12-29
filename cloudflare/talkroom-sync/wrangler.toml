@@ -1,0 +1,9 @@
+name = "talkroom-sync"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "talkroom-sync-db"
+# 部署前运行 `npx wrangler d1 create talkroom-sync-db` 并替换下方 database_id
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

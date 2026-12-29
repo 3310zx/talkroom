@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = 'Talkroom';
 
   /// 当前应用版本号（与 pubspec.yaml 的 version 保持一致；检查更新时与远端 tag 比对）
-  static const String appVersion = '1.2.28';
+  static const String appVersion = '1.2.29';
 
   /// 未绑定 API 配置时的会话标题
   static const String defaultConversationTitle = '新会话';
@@ -46,6 +46,12 @@ abstract final class AppConstants {
   /// 服务器端口（客户端连接用）
   static const String settingSyncPort = 'sync_port';
 
+  /// 备用服务器地址（如 Tailscale / ZeroTier / 反向代理域名，局域网不可达时自动切换）
+  static const String settingSyncAltHost = 'sync_alt_host';
+
+  /// 备用服务器端口（留空时沿用主端口）
+  static const String settingSyncAltPort = 'sync_alt_port';
+
   /// 客户端配对后获得的访问令牌
   static const String settingSyncToken = 'sync_device_token';
 
@@ -66,6 +72,15 @@ abstract final class AppConstants {
 
   /// 最近一次服务器使用的端口
   static const String settingServerLastPort = 'server_last_port';
+
+  // ---- Cloudflare Worker + D1 自动云同步 ----
+  static const String settingCloudSyncEnabled = 'cloud_sync_enabled';
+  static const String settingCloudSyncUrl = 'cloud_sync_url';
+  static const String settingCloudSyncTokenRef = 'cloud_sync_token';
+  static const String settingCloudSyncLastConvAt = 'cloud_sync_last_conv_at';
+  static const String settingCloudSyncLastMsgId = 'cloud_sync_last_msg_id';
+  static const String settingCloudSyncLastPushAt = 'cloud_sync_last_push_at';
+  static const String settingCloudSyncLastAt = 'cloud_sync_last_at';
 
   // ---- 外观主题 ----
   /// 主题模式（'system' 跟随系统 / 'light' 浅色 / 'dark' 深色）
