@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = 'Talkroom';
 
   /// 当前应用版本号（与 pubspec.yaml 的 version 保持一致；检查更新时与远端 tag 比对）
-  static const String appVersion = '1.2.35';
+  static const String appVersion = '1.2.36';
 
   /// 未绑定 API 配置时的会话标题
   static const String defaultConversationTitle = '新会话';
@@ -100,6 +100,14 @@ abstract final class AppConstants {
   /// 全局记忆单次注入上限（置顶优先 + 最近）
   static const int globalMemoryInjectMaxCount = 20;
   static const int globalMemoryInjectMaxChars = 2000;
+
+  // ---- 思考强度（Reasoning Effort） ----
+  /// 全局默认思考强度（'auto' | 'off' | 'low' | 'medium' | 'high'，默认 'auto'）
+  static const String settingReasoningEffort = 'reasoning_effort';
+
+  /// 会话级思考强度覆盖键前缀（`reasoning_effort_conv_<conversationId>`）
+  static const String settingReasoningEffortConvPrefix =
+      'reasoning_effort_conv_';
 
   // ---- 外观主题 ----
   /// 主题模式（'system' 跟随系统 / 'light' 浅色 / 'dark' 深色）

@@ -7,6 +7,7 @@ import '../../domain/models/conversation.dart';
 import '../../domain/repositories/conversation_repository.dart';
 import 'database_provider.dart';
 import 'local_server_provider.dart';
+import 'memories_provider.dart';
 import 'sync_provider.dart';
 import 'cloud_sync_provider.dart';
 
@@ -16,6 +17,12 @@ final StateNotifierProvider<ConversationsNotifier, List<Conversation>>
     StateNotifierProvider<ConversationsNotifier, List<Conversation>>(
   (ref) => ConversationsNotifier(
     ref.watch(appDatabaseProvider).conversationRepository,
+    onConversationDeleted: (id) async {
+      try {
+        await ref.read(appDatabaseProvider).memoryRepository.deleteByConversation(id);
+        ref.invalidate(allMemoriesProvider);
+      } catch (_) {}
+    },
     onConversationChanged: (conversation) {
       final server = ref.read(localServerServiceProvider);
       if (server.isRunning && conversation != null) {
@@ -31,11 +38,14 @@ class ConversationsNotifier extends StateNotifier<List<Conversation>> {
   ConversationsNotifier(
     this._repository, {
     void Function(Conversation? conversation)? onConversationChanged,
+    Future<void> Function(int id)? onConversationDeleted,
   })  : _onConversationChanged = onConversationChanged,
+        _onConversationDeleted = onConversationDeleted,
         super(const []);
 
   final ConversationRepository _repository;
   final void Function(Conversation? conversation)? _onConversationChanged;
+  final Future<void> Function(int id)? _onConversationDeleted;
 
   /// 公开只读快照（H1：页面 dispose 后通过缓存的 Notifier 读取当前状态，
   /// 避免直接访问受保护的 state 成员）。
@@ -95,10 +105,12 @@ class ConversationsNotifier extends StateNotifier<List<Conversation>> {
       final now = DateTime.now().millisecondsSinceEpoch;
       final deleted = existing.copyWith(deletedAt: now, updatedAt: now);
       await _repository.update(deleted);
+      await _onConversationDeleted?.call(id);
       await load();
       _onConversationChanged?.call(deleted);
     } else {
       await _repository.delete(id);
+      await _onConversationDeleted?.call(id);
       await load();
     }
   }

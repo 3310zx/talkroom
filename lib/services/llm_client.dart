@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
+import '../core/model_capabilities.dart';
+
 /// LLM 错误分类（对应 PRD 第 9 章「API 调用失败处理规范」）。
 enum LlmErrorType {
   /// 用户主动停止生成（CancelToken）
@@ -112,13 +114,42 @@ class LlmClient {
 
   final Dio _dio;
 
+  /// 根据思考强度档位构造附加请求字段（`auto` 时为空 Map，保持 100% 原始兼容）。
+  Map<String, dynamic> _buildReasoningFields({
+    required String baseUrl,
+    required String model,
+    required ReasoningEffortLevel effort,
+  }) {
+    switch (effort) {
+      case ReasoningEffortLevel.auto:
+        return const {};
+      case ReasoningEffortLevel.off:
+        final lowerUrl = baseUrl.toLowerCase();
+        final lowerModel = model.toLowerCase();
+        if (lowerUrl.contains('siliconflow') ||
+            lowerUrl.contains('dashscope') ||
+            lowerUrl.contains('aliyuncs') ||
+            lowerModel.contains('qwen3') ||
+            lowerModel.contains('deepseek-v3') ||
+            lowerModel.contains('deepseek-v4')) {
+          return const {'enable_thinking': false};
+        }
+        return const {'reasoning_effort': 'none'};
+      case ReasoningEffortLevel.low:
+      case ReasoningEffortLevel.medium:
+      case ReasoningEffortLevel.high:
+        return {'reasoning_effort': effort.wireValue};
+    }
+  }
+
   /// 发起流式对话请求。
   ///
   /// [baseUrl] 形如 `https://api.openai.com/v1`；[messages] 为 OpenAI 格式
   /// `{'role': 'system'|'user'|'assistant', 'content': '...'}` 列表。
   /// 每个增量内容通过 [onDelta] 回调实时返回；传入 [cancelToken] 可中断生成
   /// （中断后将抛出 `LlmException(type: cancelled)`）。
-  /// [temperature] / [maxTokens] / [topP] 为可选参数透传。
+  /// [temperature] / [maxTokens] / [topP] / [reasoningEffort] 为可选参数透传；
+  /// 若远端网关不支持思考强度字段返回 400，会自动降级不带该字段重试一次。
   Future<LlmStreamResult> chatStream({
     required String baseUrl,
     required String apiKey,
@@ -134,6 +165,7 @@ class LlmClient {
     double? topP,
     double? frequencyPenalty,
     double? presencePenalty,
+    ReasoningEffortLevel reasoningEffort = ReasoningEffortLevel.auto,
     List<Map<String, dynamic>>? tools,
     Object? toolChoice,
   }) async {
@@ -149,39 +181,64 @@ class LlmClient {
     DateTime? firstContentAt;
     DateTime? streamEndAt;
 
-    final Response<ResponseBody> response;
+    Map<String, dynamic> buildPayload({required bool includeReasoning}) {
+      return {
+        'model': model,
+        'messages': messages,
+        'stream': true,
+        if (temperature != null) 'temperature': temperature,
+        if (maxTokens != null) 'max_tokens': maxTokens,
+        if (topP != null) 'top_p': topP,
+        if (frequencyPenalty != null) 'frequency_penalty': frequencyPenalty,
+        if (presencePenalty != null) 'presence_penalty': presencePenalty,
+        if (includeReasoning)
+          ..._buildReasoningFields(
+            baseUrl: baseUrl,
+            model: model,
+            effort: reasoningEffort,
+          ),
+        if (tools != null && tools.isNotEmpty) 'tools': tools,
+        if (tools != null && tools.isNotEmpty && toolChoice != null)
+          'tool_choice': toolChoice,
+      };
+    }
+
+    final reqOptions = Options(
+      responseType: ResponseType.stream,
+      headers: {
+        'Authorization': 'Bearer $apiKey',
+        'Accept': 'text/event-stream',
+      },
+      // M4：流式长生成不设读超时 —— SSE 长输出若仍按固定 60s
+      // receiveTimeout 会在模型边生成边吐字时被中途截断。
+      receiveTimeout: null,
+    );
+
+    Response<ResponseBody> response;
+    final hasExtraReasoning = reasoningEffort != ReasoningEffortLevel.auto;
     try {
       response = await _dio.post<ResponseBody>(
         _joinUrl(baseUrl, '/chat/completions'),
-        data: {
-          'model': model,
-          'messages': messages,
-          'stream': true,
-          if (temperature != null) 'temperature': temperature,
-          if (maxTokens != null) 'max_tokens': maxTokens,
-          if (topP != null) 'top_p': topP,
-          if (frequencyPenalty != null) 'frequency_penalty': frequencyPenalty,
-          if (presencePenalty != null) 'presence_penalty': presencePenalty,
-          if (tools != null && tools.isNotEmpty) 'tools': tools,
-          if (tools != null && tools.isNotEmpty && toolChoice != null)
-            'tool_choice': toolChoice,
-        },
-        options: Options(
-          responseType: ResponseType.stream,
-          headers: {
-            'Authorization': 'Bearer $apiKey',
-            'Accept': 'text/event-stream',
-          },
-          // M4：流式长生成不设读超时 —— SSE 长输出若仍按固定 60s
-          // receiveTimeout 会在模型边生成边吐字时被中途截断。
-          // 网络层仍受 connectTimeout / sendTimeout 保护，且响应建立后
-          // 字节流本身持续产出即视为活跃。
-          receiveTimeout: null,
-        ),
+        data: buildPayload(includeReasoning: hasExtraReasoning),
+        options: reqOptions,
         cancelToken: cancelToken,
       );
     } on DioException catch (e) {
-      throw _classifyError(e);
+      // 若服务商/模型不支持 reasoning_effort 或 enable_thinking 返回 400，自动剥离重试一次
+      if (hasExtraReasoning && e.response?.statusCode == 400) {
+        try {
+          response = await _dio.post<ResponseBody>(
+            _joinUrl(baseUrl, '/chat/completions'),
+            data: buildPayload(includeReasoning: false),
+            options: reqOptions,
+            cancelToken: cancelToken,
+          );
+        } on DioException catch (retryErr) {
+          throw _classifyError(retryErr);
+        }
+      } else {
+        throw _classifyError(e);
+      }
     }
 
     if (response.data == null) {
@@ -224,10 +281,8 @@ class LlmClient {
             onDelta(content);
             receivedContent = true;
           }
-          // 思维链增量：进入独立 reasoningBuffer（与正文分离展示），
-          // 不回调用户正文 onDelta；若提供了 onReasoningDelta 则实时回调，
-          // 让界面在生成过程中即可看到思维链折叠卡片。
-          final reasoning = delta['reasoning_content'];
+          // 思维链增量：兼容 reasoning_content（DeepSeek/SiliconFlow）与 reasoning（OpenRouter 等）
+          final reasoning = delta['reasoning_content'] ?? delta['reasoning'];
           if (reasoning is String && reasoning.isNotEmpty) {
             reasoningBuffer.write(reasoning);
             onReasoningDelta?.call(reasoning);

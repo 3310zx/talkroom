@@ -116,6 +116,12 @@ class ConversationRepositoryImpl implements ConversationRepository {
   Future<void> delete(int id) async {
     await _appDatabase.db.transaction((txn) async {
       await txn.delete('messages', where: 'conversation_id = ?', whereArgs: [id]);
+      final memTable = await txn.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+      );
+      if (memTable.isNotEmpty) {
+        await txn.delete('memories', where: 'conversation_id = ?', whereArgs: [id]);
+      }
       await txn.delete('conversations', where: 'id = ?', whereArgs: [id]);
     });
   }

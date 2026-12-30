@@ -52,6 +52,7 @@ abstract final class BackupService {
     'server_pair_',
     'server_auto_',
     'server_last_',
+    'reasoning_effort_conv_',
   ];
 
   /// 是否应剔除该 settings 键（同步凭据/状态）。

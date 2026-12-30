@@ -1038,6 +1038,8 @@ class _ApiPanelState extends ConsumerState<_ApiPanel> {
         ),
       ),
     );
+    if (!mounted) return;
+    _refreshAllBalances();
   }
 
   /// 「添加服务商」：预设选择对话框（与移动端一致的预设能力）。

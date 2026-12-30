@@ -65,8 +65,12 @@ class _ConversationParamPageState extends ConsumerState<ConversationParamPage> {
     setState(() => _saving = true);
     try {
       final repo = ref.read(appDatabaseProvider).conversationRepository;
+      // 保留 syncUuid / deletedAt / contextSummary 等全部未在此页编辑的字段，
+      // 注意不能用 copyWith 传 null（无法清空某单个参数），故显式构造并完整透传其余列。
       await repo.update(Conversation(
         id: widget.conversation.id,
+        syncUuid: widget.conversation.syncUuid,
+        deletedAt: widget.conversation.deletedAt,
         title: widget.conversation.title,
         apiConfigId: widget.conversation.apiConfigId,
         modelId: widget.conversation.modelId,
@@ -79,6 +83,9 @@ class _ConversationParamPageState extends ConsumerState<ConversationParamPage> {
         pinned: widget.conversation.pinned,
         archived: widget.conversation.archived,
         promptTemplateId: widget.conversation.promptTemplateId,
+        contextSummary: widget.conversation.contextSummary,
+        contextSummaryUptoId: widget.conversation.contextSummaryUptoId,
+        contextSummaryUpdatedAt: widget.conversation.contextSummaryUpdatedAt,
         lastMessage: widget.conversation.lastMessage,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
         createdAt: widget.conversation.createdAt,

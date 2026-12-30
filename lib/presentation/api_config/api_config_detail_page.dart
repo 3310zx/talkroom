@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/providers/api_configs_provider.dart';
+import '../../core/model_capabilities.dart';
 import '../../core/open_url_io.dart'
     if (dart.library.html) '../../core/open_url_web.dart' as open_url;
 import '../../core/utils.dart';
@@ -12,6 +15,7 @@ import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/api_config.dart';
 import '../../services/provider_balance_service.dart';
 import '../widgets/provider_brand_icon.dart';
+import 'model_picker_sheet.dart';
 
 /// API 服务商配置详情页（参考 UI 设计图二）。
 ///
@@ -67,11 +71,20 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
     _name = existing?.name ?? preset?.name ?? '';
     _baseUrlController =
         TextEditingController(text: existing?.baseUrl ?? preset?.baseUrl ?? '');
-    _apiKeyController = TextEditingController();
+    _apiKeyController = TextEditingController()
+      ..addListener(_onApiKeyEdited);
     _models = List.of(existing?.modelIds ?? preset?.modelIds ?? const []);
     _originalModels = List.of(_models);
     _favorite = existing?.favorite ?? false;
     _loadExistingKey(existing);
+  }
+
+  /// 当用户补填密钥后，自动清除过期的「未填密钥」红字警告，避免误导。
+  void _onApiKeyEdited() {
+    if (_balance?.status == BalanceStatus.missingKey &&
+        _apiKeyController.text.trim().isNotEmpty) {
+      setState(() => _balance = null);
+    }
   }
 
   /// 编辑模式读取安全存储中的已有密钥（密文显示，留空则保持原值），并自动查询实时余额。
@@ -107,6 +120,7 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
 
   @override
   void dispose() {
+    _apiKeyController.removeListener(_onApiKeyEdited);
     _baseUrlController.dispose();
     _apiKeyController.dispose();
     super.dispose();
@@ -461,26 +475,26 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
     }
   }
 
-  /// 校验 API 密钥：请求 OpenAI 兼容 {baseUrl}/models。
-  Future<bool> _verifyKey() async {
+  /// 请求 OpenAI 兼容 `{baseUrl}/models`，解析并返回带能力画像的模型列表。
+  /// 若校验或请求失败则弹出 toast 并返回 null。
+  Future<List<ModelCapabilityInfo>?> _requestRemoteModels() async {
     final key = _apiKeyController.text.trim();
     final requiresKey = widget.preset?.requiresApiKey ?? true;
     if (key.isEmpty && requiresKey) {
       _toast('请先输入 API 密钥');
-      return false;
+      return null;
     }
     var baseUrl = _baseUrlController.text.trim();
-    // 去掉尾部斜杠，避免请求时拼出 `//chat/completions` 双斜杠路径。
     while (baseUrl.endsWith('/')) {
       baseUrl = baseUrl.substring(0, baseUrl.length - 1);
     }
     if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
       _toast('请先填写合法的接口地址');
-      return false;
+      return null;
     }
     try {
       final response = await Dio().get<Map<String, dynamic>>(
-        '${baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl}/models',
+        '$baseUrl/models',
         options: Options(
           headers: key.isEmpty ? null : {'Authorization': 'Bearer $key'},
           responseType: ResponseType.json,
@@ -489,23 +503,20 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
         ),
       );
       final data = response.data;
-      final list = (data?['data'] as List?) ?? const [];
-      final ids = list
-          .map((e) => (e is Map && e['id'] is String) ? e['id'] as String : null)
-          .whereType<String>()
-          .toList();
-      if (ids.isEmpty) {
-        _toast('密钥有效，但未检测到可用模型');
-        return true;
-      }
-      // 合并进本地模型列表（去重，保存时统一落库）。
-      setState(() {
-        for (final id in ids) {
-          if (!_models.contains(id)) _models.add(id);
+      final list = (data?['data'] as List?) ??
+          (data?['models'] as List?) ??
+          const [];
+      final seen = <String>{};
+      final infos = <ModelCapabilityInfo>[];
+      for (final item in list) {
+        final parsed = ModelCapabilities.fromApiJson(item);
+        if (parsed != null && seen.add(parsed.id)) {
+          infos.add(parsed);
         }
-      });
-      _toast('密钥有效，共检测到 ${ids.length} 个模型，已合并到模型列表');
-      return true;
+      }
+      // 同步刷新余额卡片（用户刚填完 Key 点检查/获取时立即更新余额）
+      unawaited(_queryBalance());
+      return infos;
     } on DioException catch (e) {
       final status = e.response?.statusCode;
       final detail = e.response?.data is Map
@@ -514,36 +525,57 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
                   'HTTP $status')
               : 'HTTP $status')
           : e.message;
-      _toast('检查失败（${status ?? '网络错误'}）：$detail');
-      return false;
+      _toast('请求失败（${status ?? '网络错误'}）：$detail');
+      return null;
     } catch (e) {
-      _toast('检查失败：$e');
-      return false;
+      _toast('请求失败：$e');
+      return null;
     }
   }
 
+  /// 「检查」按钮：仅验证密钥有效性并刷新余额，不把远端全量模型塞进本地列表。
   Future<void> _checkApiKey() async {
     setState(() => _checking = true);
     try {
-      await _verifyKey();
+      final infos = await _requestRemoteModels();
+      if (infos == null) return;
+      if (infos.isEmpty) {
+        _toast('密钥有效，但未检测到可用模型');
+      } else {
+        _toast('密钥有效，共检测到 ${infos.length} 个可用模型（可点击「获取」搜索勾选）');
+      }
     } finally {
       if (mounted) setState(() => _checking = false);
     }
   }
 
-  /// 获取模型：与检查共用同一接口，仅拉取模型列表合并。
+  /// 「获取」按钮：拉取远端模型列表后弹出带搜索与能力标签的选择弹窗，按需勾选添加。
   Future<void> _fetchModels() async {
     setState(() => _fetching = true);
+    List<ModelCapabilityInfo>? infos;
     try {
       final key = _apiKeyController.text.trim();
       if (key.isEmpty && (widget.preset?.requiresApiKey ?? true)) {
         _toast('请先输入 API 密钥后再获取模型');
         return;
       }
-      await _verifyKey();
+      infos = await _requestRemoteModels();
     } finally {
       if (mounted) setState(() => _fetching = false);
     }
+    if (!mounted || infos == null) return;
+    if (infos.isEmpty) {
+      _toast('未从服务商获取到可用模型');
+      return;
+    }
+    final picked = await showSearchableModelPicker(
+      context: context,
+      providerName: _name,
+      fetchedModels: infos,
+      currentSelectedIds: _models,
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _models = picked);
   }
 
   Future<void> _addModel() async {
@@ -732,7 +764,7 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
   }
 }
 
-/// 单个模型条目：模型 ID + 参数标签（占位）+ 齿轮（改名）+ 红色删除。
+/// 单个模型条目：模型 ID + 上下文长度与能力小字图标标签 + 齿轮（改名）+ 红色删除。
 class _ModelTile extends StatelessWidget {
   const _ModelTile({
     required this.modelId,
@@ -747,6 +779,7 @@ class _ModelTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final capInfo = ModelCapabilities.resolve(modelId);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -766,23 +799,10 @@ class _ModelTile extends StatelessWidget {
                   modelId,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    Icon(
-                      Icons.tune,
-                      size: 12,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '参数未同步',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: colorScheme.onSurfaceVariant),
-                    ),
-                  ],
+                const SizedBox(height: 5),
+                ModelCapabilityBadges(
+                  info: capInfo,
+                  showUnknownFallback: true,
                 ),
               ],
             ),

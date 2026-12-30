@@ -10,10 +10,12 @@ import '../../application/providers/settings_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/constants.dart';
 import '../../core/md1_tokens.dart';
+import '../../core/model_capabilities.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../domain/models/api_config.dart';
 import '../../domain/models/conversation.dart';
+import '../api_config/model_picker_sheet.dart';
 import '../memories/memories_page.dart';
 import '../widgets/provider_brand_icon.dart';
 import 'conversation_param_page.dart';
@@ -141,6 +143,12 @@ class ChatDetailPanel extends ConsumerWidget {
                       style: const TextStyle(fontSize: 13),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: ModelCapabilityBadges(
+                        info: ModelCapabilities.resolve(m),
+                      ),
                     ),
                     onTap: m == model ? null : () => _switchModel(ref, m, context),
                   ),
@@ -272,6 +280,7 @@ class ChatDetailPanel extends ConsumerWidget {
                                 .read(selectedConversationProvider.notifier)
                                 .state = updated;
                           }
+                          await ref.read(conversationsProvider.notifier).load();
                         }
                       },
                     ),

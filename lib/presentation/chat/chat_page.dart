@@ -24,6 +24,7 @@ import '../../core/constants.dart';
 import '../../core/file_io.dart' as file_io;
 import '../../core/macos_desktop_input.dart';
 import '../../core/md1_tokens.dart';
+import '../../core/model_capabilities.dart';
 import '../../core/platform.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
@@ -41,6 +42,7 @@ import '../../services/attachment_parser.dart';
 // P3：macOS 原生工具栏 / 菜单栏的会话动作由此页接管。
 import '../desktop/desktop_chat_actions.dart';
 import '../api_config/api_config_list_page.dart';
+import '../api_config/model_picker_sheet.dart';
 import '../search/global_search_page.dart';
 import '../widgets/message_bubble.dart';
 import 'chat_session_drawer.dart';
@@ -732,6 +734,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         await ref.read(appDatabaseProvider).conversationRepository.getById(id);
     if (updated == null || !mounted) return;
     ref.read(selectedConversationProvider.notifier).state = updated;
+    await ref.read(conversationsProvider.notifier).load();
   }
 
   /// 导出当前会话（移动端 AppBar 与桌面工具栏共用）。
@@ -1114,28 +1117,51 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         '${two(dt.hour)}:${two(dt.minute)}';
   }
 
+  ReasoningEffortLevel _resolveReasoningEffort(
+    Conversation? conv,
+    Map<String, String> settings,
+  ) {
+    if (conv?.id != null) {
+      final convVal =
+          settings['${AppConstants.settingReasoningEffortConvPrefix}${conv!.id}'];
+      if (convVal != null && convVal.isNotEmpty) {
+        return ReasoningEffortLevel.fromWire(convVal);
+      }
+    }
+    return ReasoningEffortLevel.fromWire(
+      settings[AppConstants.settingReasoningEffort],
+    );
+  }
+
   Widget _buildQuickBar(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final selected = ref.watch(selectedConversationProvider);
     final apiConfigs = ref.watch(apiConfigsProvider);
+    final settings = ref.watch(settingsProvider);
     if (apiConfigs.isEmpty) return const SizedBox.shrink();
     final api = _resolveApiConfig(apiConfigs, selected);
     final model = _resolveModel(api, selected);
     final modelLabel = model.isNotEmpty
         ? model
         : (api?.name ?? '选择模型');
+    final effort = _resolveReasoningEffort(selected, settings);
+    final effortActive = effort != ReasoningEffortLevel.auto;
 
     Widget chip({
       required IconData icon,
       required String label,
       required VoidCallback onTap,
+      bool highlighted = false,
     }) {
+      final bg = highlighted ? cs.secondaryContainer : cs.surfaceContainerLow;
+      final fg = highlighted ? cs.onSecondaryContainer : cs.onSurfaceVariant;
+      final border = highlighted
+          ? cs.secondary.withValues(alpha: 0.5)
+          : cs.outlineVariant.withValues(alpha: 0.65);
       return Material(
-        color: cs.surfaceContainerLow,
-        shape: StadiumBorder(
-          side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.65)),
-        ),
+        color: bg,
+        shape: StadiumBorder(side: BorderSide(color: border)),
         child: InkWell(
           customBorder: const StadiumBorder(),
           onTap: onTap,
@@ -1144,7 +1170,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 13.5, color: cs.onSurfaceVariant),
+                Icon(icon, size: 13.5, color: fg),
                 const SizedBox(width: 4),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 168),
@@ -1154,7 +1180,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: cs.onSurfaceVariant,
+                      fontWeight:
+                          highlighted ? FontWeight.w600 : FontWeight.normal,
+                      color: fg,
                     ),
                   ),
                 ),
@@ -1172,11 +1200,18 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         child: ListView(
           scrollDirection: Axis.horizontal,
           children: [
-            // 仅保留模型全名切换 chip（顶栏溢出菜单与操作栏已有「参数」和「压缩上下文」，不再重复）
+            // 模型全名切换 chip + 思考强度选择 chip（与顶栏零重复）
             chip(
               icon: Icons.auto_awesome_outlined,
               label: modelLabel,
               onTap: _showModelPicker,
+            ),
+            const SizedBox(width: 6),
+            chip(
+              icon: Icons.psychology_outlined,
+              label: '思考：${effort.label}',
+              highlighted: effortActive,
+              onTap: () => _showReasoningEffortPicker(selected, model),
             ),
           ],
         ),
@@ -1760,6 +1795,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       final extraReasoning = StringBuffer();
       const maxToolRounds = 4;
 
+      final reasoningEffort = _resolveReasoningEffort(conv, settings);
       for (var round = 0; round <= maxToolRounds; round++) {
         final allowTools = toolSchemas != null && round < maxToolRounds;
         result = await client.chatStream(
@@ -1767,6 +1803,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           apiKey: apiKey,
           model: model,
           messages: loopMessages,
+          reasoningEffort: reasoningEffort,
           tools: allowTools ? toolSchemas : null,
           onDelta: (delta) {
             // H1：使用 initState 缓存的 Notifier，dispose 后不依赖 ref。
@@ -3044,60 +3081,232 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     }
 
     final currentModel = _resolveModel(api, conv);
+    String searchQuery = '';
     final picked = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                '更换模型',
-                style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                api.name,
-                style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(sheetContext).colorScheme.onSurfaceVariant),
-              ),
-            ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final q = searchQuery.trim().toLowerCase();
+          final filtered = q.isEmpty
+              ? api.modelIds
+              : api.modelIds
+                  .where((m) => m.toLowerCase().contains(q))
+                  .toList();
+          final maxHeight =
+              (MediaQuery.sizeOf(sheetContext).height * 0.72).clamp(320.0, 640.0);
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final model in api.modelIds)
-                    ListTile(
-                      title: Text(
-                        model,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: model == currentModel
-                          ? Icon(
-                              Icons.check,
-                              color: Theme.of(sheetContext).colorScheme.primary,
-                            )
-                          : null,
-                      onTap: () => Navigator.of(sheetContext).pop(model),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                    child: Text(
+                      '更换模型',
+                      style: Theme.of(sheetContext)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Text(
+                      '${api.name} · 共 ${api.modelIds.length} 个已添加模型',
+                      style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(sheetContext)
+                              .colorScheme
+                              .onSurfaceVariant),
+                    ),
+                  ),
+                  if (api.modelIds.length > 5)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: TextField(
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.search, size: 18),
+                          hintText: '搜索已添加的模型…',
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (v) => setSheetState(() => searchQuery = v),
+                      ),
+                    ),
+                  Flexible(
+                    child: filtered.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Center(
+                              child: Text(
+                                '没有匹配的模型',
+                                style: Theme.of(sheetContext)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(
+                                      color: Theme.of(sheetContext)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) =>
+                                const Divider(height: 1),
+                            itemBuilder: (context, index) {
+                              final model = filtered[index];
+                              final capInfo = ModelCapabilities.resolve(model);
+                              final isCurrent = model == currentModel;
+                              return ListTile(
+                                title: Text(
+                                  model,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: isCurrent
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
+                                  ),
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: ModelCapabilityBadges(info: capInfo),
+                                ),
+                                trailing: isCurrent
+                                    ? Icon(
+                                        Icons.check,
+                                        color: Theme.of(sheetContext)
+                                            .colorScheme
+                                            .primary,
+                                      )
+                                    : null,
+                                onTap: () =>
+                                    Navigator.of(sheetContext).pop(model),
+                              );
+                            },
+                          ),
+                  ),
                 ],
               ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
 
     if (picked == null || picked == currentModel) return;
     await _switchModel(picked);
+  }
+
+  /// 对话页思考强度选择弹窗：支持会话级覆盖（无会话时设置全局默认），
+  /// 对不支持该参数的服务商自动降级重试，不会导致请求报错。
+  Future<void> _showReasoningEffortPicker(
+    Conversation? conv,
+    String currentModel,
+  ) async {
+    final settings = ref.read(settingsProvider);
+    final current = _resolveReasoningEffort(conv, settings);
+    final capInfo = currentModel.isEmpty
+        ? null
+        : ModelCapabilities.resolve(currentModel);
+    final supportsEffort = capInfo?.supportsReasoningEffort ?? false;
+
+    final picked = await showModalBottomSheet<ReasoningEffortLevel>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final cs = theme.colorScheme;
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  child: Text(
+                    '思考强度',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    currentModel.isEmpty
+                        ? '调整推理模型的思考深度'
+                        : supportsEffort
+                            ? '当前模型 $currentModel 支持思考强度调节'
+                            : '当前模型 $currentModel 未标记支持思考强度调节（若网关不支持将自动降级）',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: supportsEffort ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                for (final level in ReasoningEffortLevel.values)
+                  ListTile(
+                    leading: Icon(
+                      switch (level) {
+                        ReasoningEffortLevel.auto => Icons.hdr_auto_outlined,
+                        ReasoningEffortLevel.off => Icons.flash_on_outlined,
+                        ReasoningEffortLevel.low => Icons.speed_outlined,
+                        ReasoningEffortLevel.medium => Icons.psychology_outlined,
+                        ReasoningEffortLevel.high => Icons.auto_awesome,
+                      },
+                      color: level == current ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                    title: Text(
+                      level.label,
+                      style: TextStyle(
+                        fontWeight: level == current
+                            ? FontWeight.w600
+                            : FontWeight.normal,
+                      ),
+                    ),
+                    subtitle: Text(
+                      level.description,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    trailing: level == current
+                        ? Icon(Icons.check, color: cs.primary)
+                        : null,
+                    onTap: () => Navigator.of(sheetContext).pop(level),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (picked == null || picked == current) return;
+    final notifier = ref.read(settingsProvider.notifier);
+    if (conv?.id != null) {
+      await notifier.set(
+        '${AppConstants.settingReasoningEffortConvPrefix}${conv!.id}',
+        picked.wireValue,
+      );
+    } else {
+      await notifier.set(
+        AppConstants.settingReasoningEffort,
+        picked.wireValue,
+      );
+    }
   }
 
   /// 切换当前会话使用的模型：写回会话 modelId 并持久化。

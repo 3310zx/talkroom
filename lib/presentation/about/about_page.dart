@@ -16,6 +16,15 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.36',
+      notes:
+          '新增：服务商「获取」模型改为带关键词搜索、能力快捷筛选与多选勾选弹窗（不再一次性塞入全量模型），'
+          '并以小字和图标展示上下文长度、视觉理解、图片/视频生成与思考强度支持情况；'
+          '对话界面快捷条新增「思考强度」五档选择器（默认/关闭/低/中/高，不支持网关自动 400 降级重试，兼容 delta.reasoning）；'
+          '修复：编辑会话参数误清空 sync_uuid 与历史压缩摘要、参数页返回后列表状态未同步、删除会话残留孤儿记忆，'
+          '以及服务商填完密钥后余额卡片仍卡在「未填密钥」的问题。',
+    ),
+    (
       version: 'v1.2.35',
       notes:
           '修复：Android 安全存储偶发 BadPaddingException / BAD_DECRYPT 解密报错刷屏，'
