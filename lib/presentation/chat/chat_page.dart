@@ -309,6 +309,13 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       appBar: widget.embedded
           ? null
           : AppBar(
+              centerTitle: false,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              bottom: const PreferredSize(
+                preferredSize: Size.fromHeight(1),
+                child: Divider(height: 1),
+              ),
               toolbarHeight: isShortLandscape ? 44 : null,
               leading: isNarrow
                   ? Builder(
@@ -440,10 +447,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                       ];
                     },
                   ),
-                // Talkroom macOS 桌面端：详情面板展开/收起（两栏默认隐藏）。
-                // 断点与 home_page 一致（>=1000），窄窗口不显示按钮避免挤压。
-                if (AppPlatform.isMacOS &&
-                    MediaQuery.of(context).size.width >= 1000)
+                // 宽屏详情面板展开/收起（macOS >= 1000dp，平板 >= 1200dp，默认隐藏）。
+                if (MediaQuery.of(context).size.width >=
+                    (AppPlatform.isMacOS ? 1000 : 1200))
                   IconButton(
                     icon: Icon(
                       ref.watch(detailPanelVisibleProvider)

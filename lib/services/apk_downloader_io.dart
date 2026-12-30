@@ -28,26 +28,39 @@ class ApkDownloader {
   }) async {
     final dir = await _updateDir();
     final savePath = '${dir.path}/$fileName';
-    final response = await _dio.download(
-      url,
-      savePath,
-      cancelToken: cancelToken,
-      options: Options(
-        headers: {'User-Agent': 'talkroom-update-download'},
-        followRedirects: true,
-        responseType: ResponseType.stream,
-      ),
-      onReceiveProgress: (received, total) => onProgress(received, total),
-    );
-    if (response.statusCode != null &&
-        (response.statusCode! < 200 || response.statusCode! >= 300)) {
-      throw DioException(
-        requestOptions: response.requestOptions,
-        response: response,
-        type: DioExceptionType.badResponse,
-      );
-    }
     final file = File(savePath);
+    try {
+      final response = await _dio.download(
+        url,
+        savePath,
+        cancelToken: cancelToken,
+        deleteOnError: true,
+        options: Options(
+          headers: {
+            'User-Agent': 'talkroom-update-download',
+            'Accept': 'application/octet-stream, */*',
+          },
+          followRedirects: true,
+          responseType: ResponseType.stream,
+        ),
+        onReceiveProgress: (received, total) => onProgress(received, total),
+      );
+      if (response.statusCode != null &&
+          (response.statusCode! < 200 || response.statusCode! >= 300)) {
+        throw DioException(
+          requestOptions: response.requestOptions,
+          response: response,
+          type: DioExceptionType.badResponse,
+        );
+      }
+    } catch (_) {
+      if (await file.exists()) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
     if (!await file.exists() || await file.length() == 0) {
       throw StateError('APK 下载结果为空文件：$savePath');
     }

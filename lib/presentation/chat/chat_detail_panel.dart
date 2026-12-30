@@ -325,8 +325,22 @@ class ChatDetailPanel extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('详情'),
-        centerTitle: true,
+        title: const Text('会话详情'),
+        centerTitle: false,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1),
+        ),
+        actions: [
+          if (onClose != null)
+            IconButton(
+              tooltip: '收起详情面板',
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: onClose,
+            ),
+        ],
       ),
       body: listContent,
     );

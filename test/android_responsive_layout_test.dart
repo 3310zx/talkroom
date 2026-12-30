@@ -78,6 +78,7 @@ void main() {
 
     Future<void> pumpAtSize(WidgetTester tester, Size size) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -135,14 +136,23 @@ void main() {
       await disposeHome(tester);
     });
 
-    testWidgets('平板横屏 1200x800：三栏且 NavigationRail 保持紧凑态', (tester) async {
+    testWidgets('平板横屏 1200x800：默认两栏且 NavigationRail 保持紧凑态，可按需展开详情面板',
+        (tester) async {
       await pumpAtSize(tester, const Size(1200, 800));
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(SessionListPage), findsOneWidget);
       expect(find.byType(ChatPage), findsOneWidget);
-      expect(find.byType(ChatDetailPanel), findsOneWidget);
+      expect(find.byType(ChatDetailPanel), findsNothing);
       final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
       expect(rail.extended, isFalse);
+
+      await tester.tap(find.byTooltip('详情面板'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChatDetailPanel), findsOneWidget);
+
+      await tester.tap(find.byTooltip('收起详情面板'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChatDetailPanel), findsNothing);
       await disposeHome(tester);
     });
 

@@ -833,7 +833,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         : 'v${update.version}';
     final url = update.apkUrl;
     if (url == null || url.isEmpty) return;
-    final fileName = 'llm_chat_app_$version.apk';
+    final fileName = 'talkroom_$version.apk';
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -1251,9 +1251,22 @@ class _DownloadDialogState extends State<_DownloadDialog> {
         return;
       }
       if (!mounted) return;
+      final status = e.response?.statusCode;
+      final friendly = switch (status) {
+        404 => '安装包暂未就绪或链接已失效（404），请点击下方「前往 Releases」在浏览器下载，或稍后重试。',
+        403 => 'GitHub 下载请求受限（403），请点击「前往 Releases」在浏览器下载。',
+        502 || 503 || 504 => 'GitHub 服务器或代理暂时不可用（$status），请稍后重试或前往 Releases 页下载。',
+        _ when e.type == DioExceptionType.connectionTimeout ||
+                e.type == DioExceptionType.receiveTimeout ||
+                e.type == DioExceptionType.sendTimeout =>
+          '下载超时，请检查网络或切换网络后重试。',
+        _ when e.type == DioExceptionType.connectionError =>
+          '网络连接失败，请检查网络后重试。',
+        _ => '下载失败${status != null ? '（HTTP $status）' : ''}，请稍后重试或前往 Releases 页下载。',
+      };
       setState(() {
         _downloading = false;
-        _error = '下载失败：${e.message ?? '网络异常'}';
+        _error = friendly;
       });
     } catch (e) {
       if (!mounted) return;
@@ -1349,6 +1362,16 @@ class _DownloadDialogState extends State<_DownloadDialog> {
             label: const Text('安装'),
           ),
         ] else ...[
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              launchUrl(
+                Uri.parse('https://github.com/3310zx/talkroom/releases/latest'),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            child: const Text('前往 Releases'),
+          ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
             child: const Text('关闭'),

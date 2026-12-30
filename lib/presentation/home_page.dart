@@ -615,7 +615,13 @@ class _HomePageState extends ConsumerState<HomePage>
                         Expanded(child: ChatPage(key: _chatKeepAliveKey)),
                         const VerticalDivider(width: 1),
                         SizedBox(
-                            width: rightWidth, child: const ChatDetailPanel()),
+                          width: rightWidth,
+                          child: ChatDetailPanel(
+                            onClose: () => ref
+                                .read(detailPanelVisibleProvider.notifier)
+                                .state = false,
+                          ),
+                        ),
                       ],
                     )
                   : ChatPage(key: _chatKeepAliveKey),
@@ -630,32 +636,20 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 避免 Edge-to-Edge 平板横屏下左侧状态栏时钟落在黑色/深色块上看不清。
   Widget _buildRailWithStatusBar(BuildContext context, NavigationRail rail) {
     final theme = Theme.of(context);
-    final appBarBg =
-        theme.appBarTheme.backgroundColor ?? theme.colorScheme.primary;
     final railBg = theme.navigationRailTheme.backgroundColor ??
         theme.colorScheme.surfaceContainer;
     final topInset = MediaQuery.paddingOf(context).top;
+    // 让 NavigationRail 背景自然贯通到屏幕顶端状态栏区域，
+    // 不再硬铺一块与顶栏不同色的矩形补丁。
     return ColoredBox(
       color: railBg,
-      child: Stack(
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: topInset),
-            child: SafeArea(
-              top: false,
-              right: false,
-              child: rail,
-            ),
-          ),
-          if (topInset > 0)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: topInset,
-              child: ColoredBox(color: appBarBg),
-            ),
-        ],
+      child: Padding(
+        padding: EdgeInsets.only(top: topInset),
+        child: SafeArea(
+          top: false,
+          right: false,
+          child: rail,
+        ),
       ),
     );
   }

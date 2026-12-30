@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/glass.dart';
-import '../../core/platform.dart';
 import '../../domain/models/api_config.dart';
 import '../../domain/models/conversation.dart';
 import 'database_provider.dart';
@@ -22,11 +21,9 @@ final mobileTabProvider = StateProvider<int>((ref) => 0);
 /// 定位完成后自动清空，避免重复滚动。
 final pendingSearchMessageIdProvider = StateProvider<int?>((ref) => null);
 
-/// 桌面端聊天详情面板显隐（Talkroom macOS 重构：默认隐藏，聊天页「详情」
-/// 按钮展开；平板端保持默认展开以维持既有三栏布局，不破坏平板体验）。
-final detailPanelVisibleProvider = StateProvider<bool>((ref) {
-  return AppPlatform.isMacOS ? false : true;
-});
+/// 聊天详情面板显隐（桌面端与平板端均默认隐藏，留出宽敞核心聊天区；
+/// 点击顶栏「详情」按钮或 ⌘I 按需展开/收起）。
+final detailPanelVisibleProvider = StateProvider<bool>((ref) => false);
 
 /// 桌面端侧栏折叠状态（Talkroom macOS 重构 P1-A / P3 持久化）。
 ///

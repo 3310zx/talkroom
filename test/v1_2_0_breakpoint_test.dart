@@ -150,9 +150,18 @@ void main() {
       await disposeHome(tester);
     });
 
-    testWidgets('M1：三栏阈值 1200dp，1099/1100 双栏、1200 三栏',
+    testWidgets('M1：三栏阈值 1200dp，默认两栏、展开后 1099/1100 双栏且 1200 三栏',
         (tester) async {
       await pumpHome(tester);
+      await setWidth(tester, 1200);
+      expect(find.byType(ChatDetailPanel), findsNothing,
+          reason: '1200dp 默认隐藏详情面板，保留宽敞两栏聊天区');
+
+      await tester.tap(find.byTooltip('详情面板'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChatDetailPanel), findsOneWidget,
+          reason: '1200dp 点击详情按钮后进入三栏（会话列表 | 聊天 | 详情面板）');
+
       await setWidth(tester, 1099);
       expect(find.byType(ChatDetailPanel), findsNothing);
 
@@ -161,8 +170,12 @@ void main() {
           reason: '1100dp 仍为双栏（阈值已提升至 1200）');
 
       await setWidth(tester, 1200);
-      expect(find.byType(ChatDetailPanel), findsOneWidget,
-          reason: '1200dp 进入三栏（会话列表 | 聊天 | 详情面板）');
+      expect(find.byType(ChatDetailPanel), findsOneWidget);
+
+      await tester.tap(find.byTooltip('收起详情面板'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChatDetailPanel), findsNothing,
+          reason: '点击详情面板关闭按钮可收起');
 
       await disposeHome(tester);
     });
@@ -211,6 +224,8 @@ void main() {
     testWidgets('L2：三栏未选中态详情面板空态文案不重复引导', (tester) async {
       await pumpHome(tester);
       await setWidth(tester, 1200);
+      await tester.tap(find.byTooltip('详情面板'));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('暂无选中会话'), findsOneWidget);
       expect(find.textContaining('选择左侧会话后展示详情'), findsNothing);
 

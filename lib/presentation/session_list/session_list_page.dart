@@ -75,6 +75,13 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1),
+        ),
         title: Text(_exportMode ? '选择会话导出' : AppConstants.appName),
         actions: [
           // R17：批量导出选择模式（导出所选会话为 Markdown / PDF）。
@@ -267,22 +274,28 @@ class _SessionListPageState extends ConsumerState<SessionListPage> {
                         },
                       ),
           ),
-          // 归档入口（R10）：查看已归档会话，可恢复或删除。
+          // 归档入口（R10）：查看已归档会话，可恢复或删除；底部避让系统导航栏/Taskbar。
           if (conversations.isNotEmpty)
-            ListTile(
-              dense: true,
-              leading: Icon(
-                Icons.archive_outlined,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewPaddingOf(context).bottom,
               ),
-              title: Text(
-                '归档（$archivedCount）',
-                style: TextStyle(
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  Icons.archive_outlined,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
-              ),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const ArchiveConversationsPage()),
+                title: Text(
+                  '归档（$archivedCount）',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                      builder: (_) => const ArchiveConversationsPage()),
+                ),
               ),
             ),
         ],

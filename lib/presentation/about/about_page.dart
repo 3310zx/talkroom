@@ -16,6 +16,15 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.32',
+      notes:
+          '优化：平板端默认两栏宽敞布局（详情面板默认隐藏，顶栏「详情面板」按钮按需展开并带关闭按钮），'
+          '三栏顶栏统一左对齐扁平风格与 1dp 底部分割线，左侧 NavigationRail 背景自然贯通状态栏，'
+          '会话列表「归档」入口避让系统 Taskbar/导航栏；'
+          '修复：APK 下载失败时不再暴露原始 Dio 英文堆栈，按 404/403/5xx/超时给出中文提示并提供「前往 Releases」浏览器下载兜底，'
+          '下载异常自动清理残留文件并统一落盘文件名 talkroom_vX.Y.Z.apk。',
+    ),
+    (
       version: 'v1.2.31',
       notes:
           '修复：macOS 空态竖排排版与设计语言统一（回归原生毛玻璃 + M3）、'
