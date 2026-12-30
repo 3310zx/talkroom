@@ -6,6 +6,7 @@ import '../../application/providers/database_provider.dart';
 import '../../application/providers/memories_provider.dart';
 import '../../domain/models/conversation.dart';
 import '../../domain/models/memory_item.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 记忆库管理页（功能三）。
 ///
@@ -49,14 +50,16 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
     final convById = {for (final c in conversations) if (c.id != null) c.id!: c};
 
     return Scaffold(
-      appBar: AppBar(title: const Text('记忆库')),
+      appBar: const MacosSafeAppBar(title: Text('记忆库')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _addMemory(context, conversations),
         icon: const Icon(Icons.add),
         label: const Text('添加记忆'),
       ),
-      body: Column(
-        children: [
+      body: ResponsivePageBody(
+        maxWidth: 780,
+        child: Column(
+          children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: TextField(
@@ -162,6 +165,7 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
                   ),
           ),
         ],
+      ),
       ),
     );
   }

@@ -6,6 +6,7 @@ import '../../application/providers/api_configs_provider.dart';
 import '../../application/providers/conversations_provider.dart';
 import '../../domain/models/active_task.dart';
 import '../../domain/models/active_task_schedule.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 主动消息任务创建 / 编辑页（PRD 5.2.1）。
 ///
@@ -98,7 +99,7 @@ class _ActiveTaskEditPageState extends ConsumerState<ActiveTaskEditPage> {
     final showInterval = _taskType == 'interval';
 
     return Scaffold(
-      appBar: AppBar(title: Text(isEditing ? '编辑定时任务' : '新建定时任务')),
+      appBar: MacosSafeAppBar(title: Text(isEditing ? '编辑定时任务' : '新建定时任务')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

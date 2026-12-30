@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers/cloud_sync_provider.dart';
 import '../../application/providers/settings_provider.dart';
 import '../../core/constants.dart';
+import '../widgets/macos_page_chrome.dart';
 import '../../core/utils.dart';
 
 /// Cloudflare Worker + D1 自动云同步配置页。
@@ -95,10 +96,12 @@ class _CloudSyncPageState extends ConsumerState<CloudSyncPage> {
             .substring(0, 19);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Cloudflare 云同步')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      appBar: const MacosSafeAppBar(title: Text('Cloudflare 云同步')),
+      body: ResponsivePageBody(
+        maxWidth: 720,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
           Card(
             child: ListTile(
               leading: Icon(
@@ -191,6 +194,7 @@ class _CloudSyncPageState extends ConsumerState<CloudSyncPage> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
+      ),
       ),
     );
   }

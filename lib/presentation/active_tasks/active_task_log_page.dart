@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers/database_provider.dart';
 import '../../domain/models/active_task.dart';
 import '../../domain/models/active_task_log.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 主动消息任务执行日志页（R16，v1.0.15）。
 ///
@@ -18,7 +19,7 @@ class ActiveTaskLogPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final repository = ref.watch(appDatabaseProvider).activeTaskRepository;
     return Scaffold(
-      appBar: AppBar(title: Text('执行日志 · ${task.taskName}')),
+      appBar: MacosSafeAppBar(title: Text('执行日志 · ${task.taskName}')),
       body: FutureBuilder<List<ActiveTaskLog>>(
         future: repository.listLogsByTask(task.id!),
         builder: (context, snapshot) {

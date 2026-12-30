@@ -6,6 +6,7 @@ import '../../application/providers/settings_provider.dart';
 import '../../core/constants.dart';
 import '../../core/utils.dart';
 import '../../services/mcp/mcp_client.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 工具与 MCP 插件管理页（支持内置网页抓取 + Streamable HTTP/SSE MCP 服务器）。
 class McpServersPage extends ConsumerStatefulWidget {
@@ -134,7 +135,7 @@ class _McpServersPageState extends ConsumerState<McpServersPage> {
         McpServerConfig.decodeList(settings[AppConstants.settingMcpServers]);
 
     return Scaffold(
-      appBar: AppBar(
+      appBar: MacosSafeAppBar(
         title: const Text('工具与 MCP 插件'),
         actions: [
           IconButton(
@@ -144,9 +145,11 @@ class _McpServersPageState extends ConsumerState<McpServersPage> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      body: ResponsivePageBody(
+        maxWidth: 760,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
           Card(
             child: SwitchListTile(
               secondary: const Icon(Icons.public),
@@ -240,6 +243,7 @@ class _McpServersPageState extends ConsumerState<McpServersPage> {
                 ),
               ),
         ],
+      ),
       ),
     );
   }

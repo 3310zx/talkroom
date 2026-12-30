@@ -14,6 +14,7 @@ import '../../data/preset_providers.dart';
 import '../../data/secure_storage/api_key_store.dart';
 import '../../domain/models/api_config.dart';
 import '../../services/provider_balance_service.dart';
+import '../widgets/macos_page_chrome.dart';
 import '../widgets/provider_brand_icon.dart';
 import 'model_picker_sheet.dart';
 
@@ -130,10 +131,12 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(_isEdit ? '编辑服务商' : '添加服务商')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        children: [
+      appBar: MacosSafeAppBar(title: Text(_isEdit ? '编辑服务商' : '添加服务商')),
+      body: ResponsivePageBody(
+        maxWidth: 720,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          children: [
           _buildHeader(context),
           const SizedBox(height: 8),
           _sectionLabel(context, '接口地址'),
@@ -185,6 +188,7 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
             ),
           ],
         ],
+      ),
       ),
     );
   }
@@ -291,7 +295,7 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
       accent = colorScheme.onSurfaceVariant;
     } else if (balance == null) {
       titleText = '账户余额';
-      subtitleText = '点击右侧按钮实时查询（支持 DeepSeek / SiliconFlow / Kimi / OpenRouter）';
+      subtitleText = '点击右侧按钮实时查询（支持 DeepSeek / Kimi / OpenRouter）';
       accent = colorScheme.onSurfaceVariant;
     } else {
       titleText = '账户余额：${balance.label}';
@@ -726,6 +730,8 @@ class _ApiConfigDetailPageState extends ConsumerState<ApiConfigDetailPage> {
       }
       if (!mounted) return;
       Navigator.of(context).pop();
+    } catch (e) {
+      _toast('保存失败：$e');
     } finally {
       if (mounted) setState(() => _saving = false);
     }

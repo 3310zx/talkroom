@@ -9,6 +9,7 @@ import '../../application/providers/messages_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../domain/models/conversation.dart';
 import '../../domain/models/message_search_hit.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 跨会话历史记录搜索页（R12，v1.0.15）。
 ///
@@ -83,9 +84,11 @@ class _GlobalSearchPageState extends ConsumerState<GlobalSearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('搜索聊天记录')),
-      body: Column(
-        children: [
+      appBar: const MacosSafeAppBar(title: Text('搜索聊天记录')),
+      body: ResponsivePageBody(
+        maxWidth: 780,
+        child: Column(
+          children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             child: TextField(
@@ -124,6 +127,7 @@ class _GlobalSearchPageState extends ConsumerState<GlobalSearchPage> {
           ),
           Expanded(child: _buildBody()),
         ],
+      ),
       ),
     );
   }

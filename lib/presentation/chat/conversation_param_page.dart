@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers/database_provider.dart';
 import '../../core/param_presets.dart';
 import '../../domain/models/conversation.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 会话参数编辑页（R14：每个会话可单独覆盖全局默认参数）。
 ///
@@ -144,10 +145,12 @@ class _ConversationParamPageState extends ConsumerState<ConversationParamPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('会话参数')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      appBar: const MacosSafeAppBar(title: Text('会话参数')),
+      body: ResponsivePageBody(
+        maxWidth: 720,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
           Text(
             '参数覆盖仅对本会话生效；留空表示使用全局默认值。',
             style: theme.textTheme.bodySmall?.copyWith(
@@ -217,6 +220,7 @@ class _ConversationParamPageState extends ConsumerState<ConversationParamPage> {
             ],
           ),
         ],
+      ),
       ),
     );
   }

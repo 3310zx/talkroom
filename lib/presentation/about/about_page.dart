@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// R21 关于页：版本号、更新日志、开源信息与 GitHub Releases 跳转。
 ///
@@ -15,6 +16,15 @@ class AboutPage extends StatelessWidget {
 
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
+    (
+      version: 'v1.2.37',
+      notes:
+          '修复：macOS ad-hoc 签名下 Keychain -34018 权限错误导致服务商「保存」静默失败，'
+          '自动降级至应用沙盒私有密钥存储（0600）并为保存异常补充显式中文提示；'
+          '适配 SiliconFlow 余额接口官方下线（HTTP 410），改为引导一键打开官方账单控制台；'
+          '全局新增 MacosSafeAppBar 避让左上角红绿灯、支持标题栏拖拽与 ⌘← 快捷键返回；'
+          '优化：服务商详情、关于、MCP 插件、云同步、全局搜索、会话参数与记忆库等子页面在大屏下居中限宽（720–780dp）。',
+    ),
     (
       version: 'v1.2.36',
       notes:
@@ -130,10 +140,12 @@ class AboutPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('关于')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 24, 20, 40),
-        children: [
+      appBar: const MacosSafeAppBar(title: Text('关于')),
+      body: ResponsivePageBody(
+        maxWidth: 760,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 40),
+          children: [
           // 应用标识
           Center(
             child: Container(
@@ -253,6 +265,7 @@ class AboutPage extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

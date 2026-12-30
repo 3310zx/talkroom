@@ -97,15 +97,14 @@ class ProviderBalanceService {
     }
 
     if (u.contains('siliconflow')) {
-      if (key.isEmpty) {
-        return ProviderBalance(
-          status: BalanceStatus.missingKey,
-          label: '未填密钥',
-          detail: '请先填写 SiliconFlow API Key',
-          consoleUrl: console,
-        );
-      }
-      return _fetchSiliconFlow(key, console);
+      // SiliconFlow 已官方下线 GET /v1/user/info（固定返回 HTTP 410 Gone），
+      // 改为直接引导打开官方账单控制台，不再误报红字查询失败。
+      return ProviderBalance(
+        status: BalanceStatus.unsupported,
+        label: '请在控制台查看',
+        detail: 'SiliconFlow 已下线余额查询 API，点击右侧按钮前往账单页',
+        consoleUrl: console,
+      );
     }
 
     if (u.contains('moonshot')) {
@@ -158,45 +157,6 @@ class ProviderBalanceService {
           status: BalanceStatus.ok,
           label: '$symbol$total',
           detail: '赠送 $symbol$granted · 充值 $symbol$topped',
-          consoleUrl: console,
-        );
-      }
-      return ProviderBalance(
-        status: BalanceStatus.error,
-        label: '查询失败',
-        detail: '返回格式异常',
-        consoleUrl: console,
-      );
-    } on DioException catch (e) {
-      return ProviderBalance(
-        status: BalanceStatus.error,
-        label: '查询失败',
-        detail: _friendlyDioError(e),
-        consoleUrl: console,
-      );
-    }
-  }
-
-  Future<ProviderBalance> _fetchSiliconFlow(String key, String? console) async {
-    try {
-      final resp = await _dio.get<Map<String, dynamic>>(
-        'https://api.siliconflow.cn/v1/user/info',
-        options: Options(headers: {'Authorization': 'Bearer $key'}),
-      );
-      final data = resp.data?['data'];
-      if (data is Map<String, dynamic>) {
-        final total = data['totalBalance']?.toString() ??
-            data['balance']?.toString() ??
-            '0';
-        final charge = data['chargeBalance']?.toString();
-        final gift = data['balance']?.toString();
-        final detail = (charge != null && gift != null)
-            ? '赠送 ¥$gift · 充值 ¥$charge'
-            : null;
-        return ProviderBalance(
-          status: BalanceStatus.ok,
-          label: '¥$total',
-          detail: detail,
           consoleUrl: console,
         );
       }
@@ -288,6 +248,7 @@ class ProviderBalanceService {
   String _friendlyDioError(DioException e) {
     final code = e.response?.statusCode;
     if (code == 401 || code == 403) return 'API Key 无效或无权访问（HTTP $code）';
+    if (code == 410) return '服务商已下线余额查询接口（HTTP 410），请前往控制台查看';
     if (code != null) return '接口返回错误（HTTP $code）';
     if (e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout) {

@@ -6,6 +6,7 @@ import '../../application/providers/messages_provider.dart';
 import '../../application/providers/ui_state_provider.dart';
 import '../../core/utils.dart';
 import '../../domain/models/conversation.dart';
+import '../widgets/macos_page_chrome.dart';
 
 /// 归档会话列表页（R10）：展示已归档会话，支持恢复与删除。
 ///
@@ -20,7 +21,7 @@ class ArchiveConversationsPage extends ConsumerWidget {
     final archived = conversations.where((c) => c.archived).toList();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('归档会话')),
+      appBar: const MacosSafeAppBar(title: Text('归档会话')),
       body: archived.isEmpty
           ? Center(
               child: Column(

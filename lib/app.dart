@@ -30,6 +30,8 @@ class LlmChatApp extends ConsumerStatefulWidget {
 }
 
 class _LlmChatAppState extends ConsumerState<LlmChatApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
   @override
   void initState() {
     super.initState();
@@ -93,6 +95,7 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
             dynamicLight != null &&
             dynamicDark != null;
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: AppConstants.appName,
           debugShowCheckedModeBanner: false,
           theme: useDynamic
@@ -149,9 +152,25 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
     if (!AppPlatform.isMacOS) {
       return app;
     }
-    return PlatformMenuBar(
-      menus: _buildMenus(),
-      child: app,
+    return Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true):
+            _MacosPopRouteIntent(),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _MacosPopRouteIntent: CallbackAction<_MacosPopRouteIntent>(
+            onInvoke: (_) {
+              _navigatorKey.currentState?.maybePop();
+              return null;
+            },
+          ),
+        },
+        child: PlatformMenuBar(
+          menus: _buildMenus(),
+          child: app,
+        ),
+      ),
     );
   }
 
@@ -390,4 +409,8 @@ class _LlmChatAppState extends ConsumerState<LlmChatApp> {
       const PasteTextIntent(SelectionChangedCause.keyboard),
     );
   }
+}
+
+class _MacosPopRouteIntent extends Intent {
+  const _MacosPopRouteIntent();
 }
