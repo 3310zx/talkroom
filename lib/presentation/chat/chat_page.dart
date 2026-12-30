@@ -153,7 +153,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   final TextEditingController _inputController = TextEditingController();
   late final FocusNode _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey<_MessageListViewState> _listViewKey =
+      GlobalKey<_MessageListViewState>();
   final Map<int, GlobalKey> _messageKeys = {};
+  bool _jumpingToPrevious = false;
 
   /// v1.2.20：消息 item 构建缓存 —— 流式增量/滚动时仅重建内容发生变化的
   /// 消息（引用 identical 判断），其余条目直接复用上次构建的 widget，
@@ -481,6 +484,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                           apiConfigs.isNotEmpty || !apiNotifier.loaded,
                         )
                       : _MessageListView(
+                          key: _listViewKey,
                           scrollController: _scrollController,
                           nearBottom: _nearBottom,
                           jumpControlsBuilder: (ctx) => _buildJumpControls(ctx),
@@ -1112,6 +1116,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
 
   Widget _buildQuickBar(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final selected = ref.watch(selectedConversationProvider);
     final apiConfigs = ref.watch(apiConfigsProvider);
     if (apiConfigs.isEmpty) return const SizedBox.shrink();
@@ -1121,69 +1126,58 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         ? model
         : (api?.name ?? '选择模型');
 
-    Widget pill({
+    Widget chip({
       required IconData icon,
       required String label,
       required VoidCallback onTap,
     }) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: theme.colorScheme.primary),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: theme.colorScheme.onSurfaceVariant,
+      return Material(
+        color: cs.surfaceContainerLow,
+        shape: StadiumBorder(
+          side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.65)),
+        ),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 13.5, color: cs.onSurfaceVariant),
+                const SizedBox(width: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 168),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 6),
       child: SizedBox(
         height: 28,
         child: ListView(
           scrollDirection: Axis.horizontal,
           children: [
-            pill(
+            // 仅保留模型全名切换 chip（顶栏溢出菜单与操作栏已有「参数」和「压缩上下文」，不再重复）
+            chip(
               icon: Icons.auto_awesome_outlined,
               label: modelLabel,
               onTap: _showModelPicker,
             ),
-            if (selected != null) ...[
-              const SizedBox(width: 6),
-              pill(
-                icon: Icons.tune,
-                label: '参数',
-                onTap: () => _openConversationParams(selected),
-              ),
-              const SizedBox(width: 6),
-              pill(
-                icon: Icons.compress,
-                label: '压缩上下文',
-                onTap: () => _manualCompressContext(selected),
-              ),
-            ],
           ],
         ),
       ),
@@ -1354,69 +1348,93 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                     ],
                   ),
                 ),
-              Row(
-                children: [
-                  // R9：附件入口（相册图片 / 文件选择器）。
-                  IconButton(
-                    onPressed: _showAttachmentMenu,
-                    icon: const Icon(Icons.add_circle_outline),
-                    tooltip: '添加图片或文件',
-                    color: theme.colorScheme.onSurfaceVariant,
+              // 一体式 M3 圆角输入容器：与上方快捷条和悬浮按钮视觉统一
+              Container(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
                   ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: TextField(
-                      controller: _inputController,
-                      focusNode: _inputFocusNode,
-                      // R6 多行输入：自动增高，最大约 6 行（手机横屏收敛为 2 行，保护消息区）。
-                      minLines: 1,
-                      maxLines: isShortLandscape ? 2 : 6,
-                      textInputAction: TextInputAction.newline,
-                      onSubmitted: (_) {
-                        if (!_isSending) _send();
-                      },
-                      decoration: InputDecoration(
-                        hintText: AppPlatform.isMacOS
-                            ? (ref.watch(settingsProvider)[AppConstants
-                                        .settingDesktopSendShortcut] ==
-                                    AppConstants.desktopSendByCmdEnter
-                                ? '输入消息…（⌘Enter 发送）'
-                                : '输入消息…（Enter 发送，⇧Enter 换行）')
-                            : '输入消息…',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  // R8：语音输入按钮。设备/权限不可用时隐藏，不崩溃。
-                  if (_speechAvailable)
+                ),
+                padding: const EdgeInsets.fromLTRB(4, 3, 6, 3),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // R9：附件入口（相册图片 / 文件选择器）。
                     IconButton(
-                      onPressed:
-                          _isListening ? _stopListening : _startListening,
-                      icon: Icon(
-                        _isListening ? Icons.graphic_eq : Icons.mic_none,
-                        color: _isListening
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.onSurfaceVariant,
+                      onPressed: _showAttachmentMenu,
+                      icon: const Icon(Icons.add_circle_outline, size: 22),
+                      tooltip: '添加图片或文件',
+                      visualDensity: VisualDensity.compact,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _inputController,
+                        focusNode: _inputFocusNode,
+                        // R6 多行输入：自动增高，最大约 6 行（手机横屏收敛为 2 行，保护消息区）。
+                        minLines: 1,
+                        maxLines: isShortLandscape ? 2 : 6,
+                        textInputAction: TextInputAction.newline,
+                        onSubmitted: (_) {
+                          if (!_isSending) _send();
+                        },
+                        decoration: InputDecoration(
+                          hintText: AppPlatform.isMacOS
+                              ? (ref.watch(settingsProvider)[AppConstants
+                                          .settingDesktopSendShortcut] ==
+                                      AppConstants.desktopSendByCmdEnter
+                                  ? '输入消息…（⌘Enter 发送）'
+                                  : '输入消息…（Enter 发送，⇧Enter 换行）')
+                              : '输入消息…',
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 10,
+                          ),
+                        ),
                       ),
-                      tooltip: _isListening ? '结束语音输入' : '语音输入',
                     ),
-                  const SizedBox(width: 4),
-                  // R7 停止生成：生成过程中发送按钮变为「停止」按钮，可中断 SSE。
-                  if (_isSending)
-                    IconButton.filled(
-                      onPressed: _stop,
-                      icon: const Icon(Icons.stop),
-                      tooltip: '停止生成',
-                    )
-                  else
-                    IconButton.filled(
-                      onPressed: _send,
-                      icon: const Icon(Icons.send),
-                      tooltip: '发送',
+                    // R8：语音输入按钮。设备/权限不可用时隐藏，不崩溃。
+                    if (_speechAvailable)
+                      IconButton(
+                        onPressed:
+                            _isListening ? _stopListening : _startListening,
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          _isListening ? Icons.graphic_eq : Icons.mic_none,
+                          size: 21,
+                          color: _isListening
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        tooltip: _isListening ? '结束语音输入' : '语音输入',
+                      ),
+                    const SizedBox(width: 2),
+                    // R7 停止生成：生成过程中发送按钮变为「停止」按钮，可中断 SSE。
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: IconButton.filled(
+                          padding: EdgeInsets.zero,
+                          onPressed: _isSending ? _stop : _send,
+                          icon: Icon(
+                            _isSending ? Icons.stop : Icons.arrow_upward,
+                            size: 20,
+                          ),
+                          tooltip: _isSending ? '停止生成' : '发送',
+                        ),
+                      ),
                     ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -1557,7 +1575,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       }
       final apiKey = await ApiKeyStore.read(config.apiKeyRef);
       if (apiKey == null || apiKey.isEmpty) {
-        throw const LlmException(LlmErrorType.auth, 'API Key 缺失，请到设置页重新填写');
+        throw const LlmException(
+          LlmErrorType.auth,
+          'API Key 缺失或安全存储已失效，请到「设置 → API 服务」重新填写',
+        );
       }
       final model = _resolveModel(config, conv);
       if (model.isEmpty) {
@@ -3183,110 +3204,174 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
   }
 
-  /// v1.2.18：悬浮定位按钮组 —— 「返回上一条」（历史方向向上一条）
-  /// 与「回到最新」（平滑回滚到底部）。
+  /// 悬浮定位按钮组 —— 紧凑竖排微胶囊靠右悬浮（不遮挡正文），
+  /// 上键精准跳转至上一条发出的消息，下键平滑回滚到底部。
   Widget _buildJumpControls(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _buildJumpButton(
-          context,
-          icon: Icons.keyboard_arrow_up,
-          label: '返回上一条',
-          onTap: _goToPreviousMessage,
-        ),
-        const SizedBox(width: 8),
-        _buildJumpButton(
-          context,
-          icon: Icons.keyboard_arrow_down,
-          label: '回到最新',
-          onTap: () {
-            if (!_scrollController.hasClients) return;
-            _scrollController.animateTo(
-              _scrollController.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeOut,
-            );
-          },
-        ),
-      ],
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.surfaceContainerHigh.withValues(alpha: 0.94),
+      elevation: 2,
+      shadowColor: cs.shadow.withValues(alpha: 0.25),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildJumpIconButton(
+            context,
+            icon: Icons.keyboard_arrow_up,
+            tooltip: '上一条发出的消息',
+            onTap: _goToPreviousMessage,
+          ),
+          Container(
+            width: 22,
+            height: 1,
+            color: cs.outlineVariant.withValues(alpha: 0.55),
+          ),
+          _buildJumpIconButton(
+            context,
+            icon: Icons.keyboard_arrow_down,
+            tooltip: '回到最新',
+            onTap: () {
+              if (!_scrollController.hasClients) return;
+              _scrollController.animateTo(
+                _scrollController.position.maxScrollExtent,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildJumpButton(
+  Widget _buildJumpIconButton(
     BuildContext context, {
     required IconData icon,
-    required String label,
+    required String tooltip,
     required VoidCallback onTap,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Material(
-      color: colorScheme.surface,
-      elevation: 4,
-      shadowColor: colorScheme.shadow.withValues(alpha: 0.35),
-      borderRadius: BorderRadius.circular(24),
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
       child: InkWell(
-        borderRadius: BorderRadius.circular(24),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 18, color: colorScheme.primary),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: Theme.of(context)
-                    .textTheme
-                    .labelLarge
-                    ?.copyWith(color: colorScheme.onSurface),
-              ),
-            ],
-          ),
+        child: SizedBox(
+          width: 38,
+          height: 36,
+          child: Icon(icon, size: 20, color: cs.onSurfaceVariant),
         ),
       ),
     );
   }
 
-  /// v1.2.18：「返回上一条」—— 定位到当前视口顶部可见消息的上一条
-  /// （向上翻一条历史消息），符合 IM 逐条回溯习惯。
-  void _goToPreviousMessage() {
-    if (!_scrollController.hasClients) return;
+  /// 精准跳转到上一条用户发出的消息（role == 'user'）：
+  /// - 若目标气泡已挂载，直接按真实屏幕坐标计算精确偏移做单次平滑滚动（无卡顿）；
+  /// - 若目标被超长回复隔开尚未挂载，按视口高度逐帧快进直至挂载后再精准对齐顶部，
+  ///   彻底消除旧版 `index * 96` 粗算导致跳飞与 `ensureVisible` 动画抖动的问题。
+  Future<void> _goToPreviousMessage() async {
+    if (_jumpingToPrevious || !_scrollController.hasClients) return;
     final messages = ref.read(messagesProvider);
     if (messages.isEmpty) return;
-    final topIndex = _topVisibleIndex(messages);
-    if (topIndex == null) return;
-    if (topIndex <= 0) {
-      _showSnack('已是第一条消息');
+
+    final topInfo = _topVisibleMessageInfo(messages);
+    if (topInfo == null) return;
+
+    final (topIndex, topDy, viewportTop) = topInfo;
+    int targetIndex = -1;
+    // 若当前视口顶部正处于一条用户消息的下半段，先对齐到该条用户消息顶部
+    if (messages[topIndex].role == 'user' && topDy < viewportTop - 16.0) {
+      targetIndex = topIndex;
+    } else {
+      for (var i = topIndex - 1; i >= 0; i--) {
+        if (messages[i].role == 'user') {
+          targetIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIndex < 0) {
+      _showSnack('已是第一条发出的消息');
       return;
     }
-    final targetIndex = topIndex - 1;
-    final target = messages[targetIndex];
-    final ctx =
-        target.id == null ? null : _messageKeys[target.id]?.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-        alignment: 0.0,
-      );
-    } else {
-      final estimated = (targetIndex * 96.0)
-          .clamp(0.0, _scrollController.position.maxScrollExtent)
-          .toDouble();
-      _scrollController.animateTo(
-        estimated,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-      );
+
+    final targetId = messages[targetIndex].id;
+    if (targetId == null) return;
+
+    _jumpingToPrevious = true;
+    try {
+      // 若目标消息位于 60 条分页窗口之外，先展开分页再定位
+      final expanded = _listViewKey.currentState
+              ?.ensureIndexVisible(targetIndex, messages.length) ??
+          false;
+      if (expanded) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !_scrollController.hasClients) return;
+      }
+
+      // 情况 A：目标已挂载，直接按真实像素偏移单次平滑对齐
+      if (_alignMountedMessage(targetId, animate: true)) {
+        return;
+      }
+
+      // 情况 B：目标尚未挂载（例如隔着数千像素的长文回复），按视口高度逐帧快进直到挂载
+      const maxHops = 16;
+      for (var hop = 0; hop < maxHops; hop++) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final pos = _scrollController.position;
+        if (pos.pixels <= 0) break;
+        final step = (pos.viewportDimension * 0.92).clamp(240.0, 1200.0);
+        final next = (pos.pixels - step).clamp(0.0, pos.maxScrollExtent);
+        _scrollController.jumpTo(next);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !_scrollController.hasClients) return;
+        if (_alignMountedMessage(targetId, animate: false)) {
+          return;
+        }
+      }
+    } finally {
+      _jumpingToPrevious = false;
     }
   }
 
-  /// 当前视口内顶部第一条可见消息的索引（部分可见也算），用于
-  /// 「返回上一条」确定目标位置。
-  int? _topVisibleIndex(List<ChatMessage> messages) {
+  /// 将已挂载的目标消息精准对齐到视口顶部（留 8dp 呼吸间距）。
+  /// 返回 true 表示目标已找到并完成定位。
+  bool _alignMountedMessage(int messageId, {required bool animate}) {
+    if (!_scrollController.hasClients) return false;
+    final ctx = _messageKeys[messageId]?.currentContext;
+    if (ctx == null) return false;
+    final box = ctx.findRenderObject() as RenderBox?;
+    final viewportBox = _scrollController.position.context.storageContext
+        .findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || viewportBox == null) return false;
+
+    final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+    final boxTop = box.localToGlobal(Offset.zero).dy;
+    final pos = _scrollController.position;
+    final targetOffset = (pos.pixels + (boxTop - viewportTop) - 8.0)
+        .clamp(0.0, pos.maxScrollExtent)
+        .toDouble();
+    if ((targetOffset - pos.pixels).abs() < 1.0) return true;
+
+    if (animate) {
+      _scrollController.animateTo(
+        targetOffset,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scrollController.jumpTo(targetOffset);
+    }
+    return true;
+  }
+
+  /// 返回当前视口顶部第一条可见消息的 `(index, topDy, viewportTop)`。
+  (int, double, double)? _topVisibleMessageInfo(List<ChatMessage> messages) {
     final viewportBox = _scrollController.position.context.storageContext
         .findRenderObject() as RenderBox?;
     if (viewportBox == null) return null;
@@ -3299,7 +3384,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       final ctx = _messageKeys[id]?.currentContext;
       if (ctx == null) continue;
       final box = ctx.findRenderObject() as RenderBox?;
-      if (box == null) continue;
+      if (box == null || !box.attached) continue;
       final top = box.localToGlobal(Offset.zero).dy;
       final bottom = top + box.size.height;
       if (bottom > viewportTop + 1.0 && top < bestTop) {
@@ -3307,7 +3392,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         best = i;
       }
     }
-    return best;
+    if (best == null) return null;
+    return (best, bestTop, viewportTop);
   }
 
   void _scrollToBottom() {
@@ -3442,6 +3528,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
 /// v1.2.30：超长会话分页窗口渲染（默认展示最近 60 条，顶部一键加载更早消息）。
 class _MessageListView extends ConsumerStatefulWidget {
   const _MessageListView({
+    super.key,
     required this.scrollController,
     required this.nearBottom,
     required this.jumpControlsBuilder,
@@ -3461,6 +3548,16 @@ class _MessageListViewState extends ConsumerState<_MessageListView> {
   static const int _pageSize = 60;
   int _visibleLimit = _pageSize;
   int? _lastConvId;
+
+  /// 确保 [realIndex] 处于当前分页窗口内；若触发扩容返回 true。
+  bool ensureIndexVisible(int realIndex, int totalLength) {
+    final needed = totalLength - realIndex + 5;
+    if (needed > _visibleLimit) {
+      setState(() => _visibleLimit = needed);
+      return true;
+    }
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {

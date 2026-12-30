@@ -16,6 +16,14 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.35',
+      notes:
+          '修复：Android 安全存储偶发 BadPaddingException / BAD_DECRYPT 解密报错刷屏，'
+          '开启 resetOnError 并自动清理失效密文后以中文提示引导重填 API Key，禁用 Android 自动备份避免密钥失配；'
+          '重写「上一条发出的消息」定位逻辑，按真实坐标精准对齐上一条用户消息并消除长文会话卡顿；'
+          '优化：聊天底部统一为一体式圆角输入容器与右侧竖排紧凑悬浮跳转胶囊，去除快捷条中与顶栏重复的「参数」「压缩上下文」按钮。',
+    ),
+    (
       version: 'v1.2.34',
       notes:
           '新增：GPT 风格跨会话全局记忆（数据库 v17，默认关闭可在设置中按需开启），'

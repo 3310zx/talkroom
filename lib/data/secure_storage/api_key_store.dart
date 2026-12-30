@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// API Key 安全存储封装（PRD 6.2）。
@@ -11,7 +12,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class ApiKeyStore {
   ApiKeyStore._();
 
-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  /// Android 端开启 `resetOnError: true`：当系统更新 / 备份恢复 / 重装导致
+  /// KeyStore 密钥失效并触发 `BadPaddingException / BAD_DECRYPT` 时自动重置，
+  /// 避免整屏抛出 Java 堆栈。
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(resetOnError: true),
+  );
 
   /// 初始化标记键（不敏感，仅用于验证安全存储可用性）。
   static const String _markerKey = 'store_init_marker';
@@ -46,7 +52,34 @@ class ApiKeyStore {
     return 'api_key:${ms}_$rand';
   }
 
-  static Future<String?> read(String refKey) => _storage.read(key: refKey);
+  static bool _isDecryptCorruption(Object error) {
+    final text = error.toString();
+    return text.contains('BadPaddingException') ||
+        text.contains('BAD_DECRYPT') ||
+        text.contains('AEADBadTagException') ||
+        text.contains('KeyStoreException');
+  }
+
+  /// 读取密钥；遇到 Android KeyStore 解密损坏（`BadPaddingException` 等）时
+  /// 自动清理失效密文并返回 null，由上层提示用户重填 API Key，不再暴露原生堆栈。
+  static Future<String?> read(String refKey) async {
+    try {
+      return await _storage.read(key: refKey);
+    } on PlatformException catch (e) {
+      if (_isDecryptCorruption(e)) {
+        debugPrint('ApiKeyStore.read 检测到安全存储密文损坏，自动清理：$refKey');
+        try {
+          await _storage.delete(key: refKey);
+        } catch (_) {
+          try {
+            await _storage.deleteAll();
+          } catch (_) {}
+        }
+        return null;
+      }
+      rethrow;
+    }
+  }
 
   static Future<void> write(String refKey, String value) =>
       _storage.write(key: refKey, value: value);
