@@ -16,6 +16,17 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.33',
+      notes:
+          '新增：兼容 Chatbox 新版备份格式（formatVersion 3，manifest.json + sessions/*.jsonl），'
+          '自动沿活跃主分支还原消息（过滤被重新生成/编辑的旧分支），保留 archived/starred 元数据、'
+          '消息级模型名、报错信息与非默认 systemPrompt；'
+          '修复：备份导出排除 cloud_sync_* 并剥离 MCP bearer_token 明文密钥，'
+          '修复 tool-call 与顶层 content 共存丢正文、克隆同名会话去重误吞、'
+          'image 引用漏计与下载弹窗 dispose 未取消任务的问题；'
+          '优化：大备份单次解压并放入后台 Isolate 解析。',
+    ),
+    (
       version: 'v1.2.32',
       notes:
           '优化：平板端默认两栏宽敞布局（详情面板默认隐藏，顶栏「详情面板」按钮按需展开并带关闭按钮），'

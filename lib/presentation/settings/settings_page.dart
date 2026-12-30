@@ -1218,6 +1218,15 @@ class _DownloadDialogState extends State<_DownloadDialog> {
     _start();
   }
 
+  @override
+  void dispose() {
+    final token = _cancelToken;
+    if (token != null && !token.isCancelled) {
+      token.cancel('dialog disposed');
+    }
+    super.dispose();
+  }
+
   Future<void> _start() async {
     setState(() {
       _downloading = true;
@@ -1363,12 +1372,18 @@ class _DownloadDialogState extends State<_DownloadDialog> {
           ),
         ] else ...[
           TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              launchUrl(
+            onPressed: () async {
+              final navigator = Navigator.of(context);
+              final ok = await launchUrl(
                 Uri.parse('https://github.com/3310zx/talkroom/releases/latest'),
                 mode: LaunchMode.externalApplication,
               );
+              if (!mounted) return;
+              if (ok) {
+                navigator.pop();
+              } else {
+                _toast('未能打开浏览器，请手动访问 GitHub Releases 下载');
+              }
             },
             child: const Text('前往 Releases'),
           ),

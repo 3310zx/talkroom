@@ -20,6 +20,19 @@ import 'backup_models.dart';
 /// 备份文件类型。
 enum BackupFileType { talkroom, chatboxZip, unknown }
 
+/// 单次解压/解析结果（避免先 detect 再 parse 对大 zip 解压两次）。
+class BackupDetectResult {
+  const BackupDetectResult({
+    required this.type,
+    this.talkroomData,
+    this.chatboxData,
+  });
+
+  final BackupFileType type;
+  final BackupData? talkroomData;
+  final ChatboxZip? chatboxData;
+}
+
 /// 备份 / 导入核心服务（v1.2.14「数据备份」）。
 ///
 /// 职责：
@@ -32,9 +45,10 @@ enum BackupFileType { talkroom, chatboxZip, unknown }
 /// - 导出不落 API Key 真身（仅引用键），导入后手动重填；
 /// - 同步凭据（sync_device_token / server_pair_code 等）排除导出与导入。
 abstract final class BackupService {
-  /// 导出时从 settings 剔除的键前缀（同步凭据/配对状态，导入后重新配置）。
+  /// 导出时从 settings 剔除的键前缀（同步凭据/云同步端点/配对状态，导入后重新配置）。
   static const List<String> kExcludedSettingKeyPrefixes = [
     'sync_',
+    'cloud_sync_',
     'server_pair_',
     'server_auto_',
     'server_last_',
@@ -46,6 +60,44 @@ abstract final class BackupService {
       if (key.startsWith(prefix)) return true;
     }
     return false;
+  }
+
+  /// 清理待导出/导入的 settings：
+  /// - 剔除 [kExcludedSettingKeyPrefixes] 前缀键（含局域网同步与 Cloudflare 云同步）；
+  /// - 对 `mcp_servers_json` 剥离明文 `bearer_token` 后保留服务配置骨架。
+  static Map<String, String> sanitizeSettings(Map<String, String> settings) {
+    final safe = <String, String>{};
+    for (final entry in settings.entries) {
+      if (isExcludedSettingKey(entry.key)) continue;
+      if (entry.key == AppConstants.settingMcpServers) {
+        final stripped = _stripMcpBearerTokens(entry.value);
+        if (stripped != null) {
+          safe[entry.key] = stripped;
+        }
+        continue;
+      }
+      safe[entry.key] = entry.value;
+    }
+    return safe;
+  }
+
+  /// 将 MCP 服务列表 JSON 中的 `bearer_token` 清空，避免备份泄漏明文密钥。
+  static String? _stripMcpBearerTokens(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! List) return null;
+      final sanitized = decoded.map((item) {
+        if (item is Map) {
+          final copy = Map<String, Object?>.from(item.cast<String, Object?>());
+          copy['bearer_token'] = '';
+          return copy;
+        }
+        return item;
+      }).toList();
+      return jsonEncode(sanitized);
+    } catch (_) {
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------
@@ -68,10 +120,7 @@ abstract final class BackupService {
     String appVersion = AppConstants.appVersion,
   }) async {
     final settings = await settingsRepository.getAll();
-    final safeSettings = <String, String>{
-      for (final e in settings.entries)
-        if (!isExcludedSettingKey(e.key)) e.key: e.value,
-    };
+    final safeSettings = sanitizeSettings(settings);
 
     final apiConfigs = await apiConfigRepository.getAll();
     final templates = await promptTemplateRepository.getAll();
@@ -196,6 +245,72 @@ abstract final class BackupService {
     return BackupData.fromJson(root);
   }
 
+  /// 单次检测并解析备份字节（对大 Chatbox zip 只解压一次，适合放入 Isolate 执行）。
+  static BackupDetectResult detectAndParseBackup(
+    List<int> bytes, {
+    String? fileName,
+  }) {
+    final lower = fileName?.toLowerCase() ?? '';
+    if (lower.endsWith(kBackupFileSuffix)) {
+      return BackupDetectResult(
+        type: BackupFileType.talkroom,
+        talkroomData: parseBackupJson(decodeUtf8(bytes)),
+      );
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x03 &&
+        bytes[3] == 0x04) {
+      try {
+        final archive = ZipDecoder().decodeBytes(bytes);
+        var isChatbox = false;
+        for (final f in archive.files) {
+          final name = f.name;
+          if (name.startsWith('sessions/') &&
+              (name.endsWith('/session.json') || name.endsWith('.jsonl'))) {
+            isChatbox = true;
+            break;
+          }
+          if (name == 'manifest.json' && f.isFile) {
+            try {
+              final root = jsonDecode(decodeUtf8(f.content as List<int>));
+              if (root is Map<String, dynamic> &&
+                  root['format'] == 'chatbox-backup') {
+                isChatbox = true;
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+        if (isChatbox) {
+          return BackupDetectResult(
+            type: BackupFileType.chatboxZip,
+            chatboxData: _parseChatboxArchive(archive),
+          );
+        }
+      } catch (_) {
+        // 解析失败按 unknown 处理
+      }
+      return const BackupDetectResult(type: BackupFileType.unknown);
+    }
+    try {
+      final text = decodeUtf8(bytes);
+      final root = jsonDecode(text);
+      if (root is Map<String, dynamic> &&
+          root['schema_version'] is int &&
+          root['data'] is Map) {
+        return BackupDetectResult(
+          type: BackupFileType.talkroom,
+          talkroomData: BackupData.fromJson(root),
+        );
+      }
+    } catch (_) {
+      // 非 JSON
+    }
+    return const BackupDetectResult(type: BackupFileType.unknown);
+  }
+
   /// 检测备份文件类型。
   static BackupFileType detectBackupType(List<int> bytes, {String? fileName}) {
     final lower = fileName?.toLowerCase() ?? '';
@@ -205,12 +320,25 @@ abstract final class BackupService {
         bytes[1] == 0x4B &&
         bytes[2] == 0x03 &&
         bytes[3] == 0x04) {
-      // ZIP 魔数：进一步确认是否含 sessions/<uuid>/session.json
+      // ZIP 魔数：兼容旧版 sessions/<uuid>/session.json 与新版 v3（manifest.json / sessions/*.jsonl）
       try {
         final archive = ZipDecoder().decodeBytes(bytes);
         for (final f in archive.files) {
-          if (f.name.startsWith('sessions/') && f.name.endsWith('/session.json')) {
+          final name = f.name;
+          if (name.startsWith('sessions/') &&
+              (name.endsWith('/session.json') || name.endsWith('.jsonl'))) {
             return BackupFileType.chatboxZip;
+          }
+          if (name == 'manifest.json' && f.isFile) {
+            try {
+              final root = jsonDecode(decodeUtf8(f.content as List<int>));
+              if (root is Map<String, dynamic> &&
+                  root['format'] == 'chatbox-backup') {
+                return BackupFileType.chatboxZip;
+              }
+            } catch (_) {
+              // manifest.json 解析失败继续检查其他条目
+            }
           }
         }
       } catch (_) {
@@ -234,15 +362,36 @@ abstract final class BackupService {
   }
 
   /// Chatbox 备份 zip 解析（字段级；绝不含 apiKey 真身，仅 provider 名）。
+  ///
+  /// 兼容：
+  /// - 旧版（v1/v2）：`sessions/<uuid>/session.json`；
+  /// - 新版（formatVersion 3，`layout: "rows"`）：`sessions/<uuid>.jsonl`
+  ///   （按 `thread.rootMessageId -> activeChildId` 还原当前主分支线性消息）。
   static ChatboxZip parseChatboxZip(List<int> bytes) {
     final archive = ZipDecoder().decodeBytes(bytes);
+    return _parseChatboxArchive(archive);
+  }
+
+  static ChatboxZip _parseChatboxArchive(Archive archive) {
     final sessions = <ChatboxSession>[];
     final providers = <String>{};
     final modelIds = <String>{};
+    int? formatVersion;
 
     for (final file in archive.files) {
       if (!file.isFile) continue;
       final name = file.name;
+      if (name == 'manifest.json') {
+        try {
+          final root = jsonDecode(decodeUtf8(file.content as List<int>));
+          if (root is Map<String, dynamic>) {
+            formatVersion = (root['formatVersion'] as num?)?.toInt();
+          }
+        } catch (_) {
+          // manifest.json 解析失败不阻塞整体
+        }
+        continue;
+      }
       if (name == 'settings.json') {
         try {
           final root = jsonDecode(decodeUtf8(file.content as List<int>));
@@ -258,22 +407,34 @@ abstract final class BackupService {
         }
         continue;
       }
-      if (!name.startsWith('sessions/') || !name.endsWith('/session.json')) {
-        continue;
+      if (!name.startsWith('sessions/')) continue;
+
+      ChatboxSession? session;
+      if (name.endsWith('/session.json')) {
+        try {
+          final root = jsonDecode(decodeUtf8(file.content as List<int>));
+          if (root is Map<String, dynamic>) {
+            session = _parseChatboxSession(root);
+          }
+        } catch (_) {
+          // 单个会话解析失败跳过
+        }
+      } else if (name.endsWith('.jsonl')) {
+        try {
+          final text = decodeUtf8(file.content as List<int>);
+          session = _parseChatboxSessionJsonl(text);
+        } catch (_) {
+          // 单个会话解析失败跳过
+        }
       }
-      try {
-        final root = jsonDecode(decodeUtf8(file.content as List<int>));
-        if (root is! Map<String, dynamic>) continue;
-        final session = _parseChatboxSession(root);
-        sessions.add(session);
-        if (session.provider != null && session.provider!.isNotEmpty) {
-          providers.add(session.provider!);
-        }
-        if (session.modelId != null && session.modelId!.isNotEmpty) {
-          modelIds.add(session.modelId!);
-        }
-      } catch (_) {
-        // 单个会话解析失败跳过
+
+      if (session == null) continue;
+      sessions.add(session);
+      if (session.provider != null && session.provider!.isNotEmpty) {
+        providers.add(session.provider!);
+      }
+      if (session.modelId != null && session.modelId!.isNotEmpty) {
+        modelIds.add(session.modelId!);
       }
     }
 
@@ -287,6 +448,7 @@ abstract final class BackupService {
       sessions: sessions,
       providers: providers,
       modelIds: modelIds,
+      formatVersion: formatVersion,
     );
   }
 
@@ -352,19 +514,154 @@ abstract final class BackupService {
       temperature: temperature,
       maxContextMessageCount: maxContextMessageCount,
       messages: messages,
-      archived: root.containsKey('archivedAt'),
+      archived: root['archivedAt'] != null,
+      pinned: root['starred'] == true,
     );
   }
 
-  static ChatboxMessage _parseChatboxMessage(Map<String, dynamic> raw) {
-    final role = (raw['role'] as String?) ?? 'user';
+  /// 解析新版 Chatbox formatVersion 3（`layout: "rows"`）的 `sessions/<uuid>.jsonl`。
+  ///
+  /// 每行记录类型为 `session` / `thread` / `message`：
+  /// - `message` 行结构为两层嵌套（`row.message` 为树节点，`row.message.message` 为消息体）；
+  /// - 优先从当前线程 `rootMessageId` 沿 `activeChildId` 还原主分支线性历史，
+  ///   避免重新生成/编辑分支导致重复消息；链路缺失时退化为按时间排序。
+  static ChatboxSession? _parseChatboxSessionJsonl(String jsonlText) {
+    Map<String, dynamic>? sessionMap;
+    Map<String, dynamic>? metaMap;
+    final threads = <Map<String, dynamic>>[];
+    final nodesById = <String, Map<String, dynamic>>{};
+    final allNodes = <Map<String, dynamic>>[];
+
+    for (final rawLine in const LineSplitter().convert(jsonlText)) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      Object? decoded;
+      try {
+        decoded = jsonDecode(line);
+      } catch (_) {
+        continue;
+      }
+      if (decoded is! Map<String, dynamic>) continue;
+      final rowType = decoded['type'];
+      if (rowType == 'session') {
+        final s = decoded['session'];
+        if (s is Map<String, dynamic>) {
+          sessionMap = s;
+        }
+        final m = decoded['meta'];
+        if (m is Map<String, dynamic>) {
+          metaMap = m;
+        }
+      } else if (rowType == 'thread') {
+        final t = decoded['thread'];
+        if (t is Map<String, dynamic>) {
+          threads.add(t);
+        }
+      } else if (rowType == 'message') {
+        final node = decoded['message'];
+        if (node is Map<String, dynamic>) {
+          allNodes.add(node);
+          final msgId = _stringOrNull(node['messageId']);
+          if (msgId != null && msgId.isNotEmpty) {
+            nodesById[msgId] = node;
+          }
+        }
+      }
+    }
+
+    if (sessionMap == null) return null;
+
+    final id = _stringOrNull(sessionMap['id']) ?? '';
+    final activeThreadId = _stringOrNull(sessionMap['activeThreadId']);
+    Map<String, dynamic>? activeThread;
+    if (activeThreadId != null) {
+      for (final t in threads) {
+        if (_stringOrNull(t['threadId']) == activeThreadId) {
+          activeThread = t;
+          break;
+        }
+      }
+    }
+    activeThread ??= threads.isEmpty ? null : threads.first;
+
+    final titleCandidate = _resolveChatboxTitle({
+      'name': sessionMap['name'],
+      'threadName': activeThread?['name'],
+    });
+
+    final settingsMap = sessionMap['settings'];
+    String? provider;
+    String? modelId;
+    double? temperature;
+    int? maxContextMessageCount;
+    if (settingsMap is Map<String, dynamic>) {
+      provider = _stringOrNull(settingsMap['provider']);
+      modelId = _stringOrNull(settingsMap['modelId']);
+      temperature = (settingsMap['temperature'] as num?)?.toDouble();
+      maxContextMessageCount =
+          (settingsMap['maxContextMessageCount'] as num?)?.toInt();
+    }
+
+    // 还原当前活跃分支消息链（防止把被重新生成/编辑掉的旧分支混入对话）。
+    final orderedNodes = <Map<String, dynamic>>[];
+    final rootMessageId = _stringOrNull(activeThread?['rootMessageId']);
+    if (rootMessageId != null && nodesById.containsKey(rootMessageId)) {
+      final seen = <String>{};
+      String? cur = rootMessageId;
+      while (cur != null && cur.isNotEmpty && seen.add(cur)) {
+        final node = nodesById[cur];
+        if (node == null) break;
+        orderedNodes.add(node);
+        cur = _stringOrNull(node['activeChildId']);
+      }
+    } else {
+      orderedNodes.addAll(allNodes);
+      orderedNodes.sort((a, b) {
+        final aTs = (a['createdAt'] as num?)?.toInt() ?? 0;
+        final bTs = (b['createdAt'] as num?)?.toInt() ?? 0;
+        return aTs.compareTo(bTs);
+      });
+    }
+
+    final messages = <ChatboxMessage>[];
+    for (final node in orderedNodes) {
+      final inner = node['message'];
+      final rawMsg = inner is Map<String, dynamic> ? inner : node;
+      final fallbackTs = (node['createdAt'] as num?)?.toInt() ?? 0;
+      messages.add(_parseChatboxMessage(rawMsg, fallbackTimestampMs: fallbackTs));
+    }
+
+    final fallbackCreatedMs = (metaMap?['createdAt'] as num?)?.toInt() ??
+        (activeThread?['createdAt'] as num?)?.toInt();
+
+    return ChatboxSession(
+      id: id,
+      title: titleCandidate,
+      provider: provider,
+      modelId: modelId,
+      temperature: temperature,
+      maxContextMessageCount: maxContextMessageCount,
+      messages: messages,
+      archived: sessionMap['archivedAt'] != null,
+      pinned: sessionMap['starred'] == true,
+      fallbackCreatedMs: fallbackCreatedMs,
+    );
+  }
+
+  static ChatboxMessage _parseChatboxMessage(
+    Map<String, dynamic> raw, {
+    int fallbackTimestampMs = 0,
+  }) {
+    final role = _stringOrNull(raw['role']) ?? 'user';
     final contentParts = raw['contentParts'];
     final texts = <String>[];
     final reasoning = <String>[];
+    var hasPartText = false;
+    var imagePartCount = 0;
     if (contentParts is List) {
       for (final part in contentParts) {
         if (part is! Map<String, dynamic>) continue;
-        final type = part['type'] as String?;
+        final type = _stringOrNull(part['type']);
         final text = part['text'];
         final textStr = text is String ? text : '';
         if (type == 'reasoning') {
@@ -373,12 +670,46 @@ abstract final class BackupService {
           final result = part['result'];
           if (result is String && result.isNotEmpty) {
             texts.add('[工具结果] $result');
+          } else if (result is Map || result is List) {
+            texts.add('[工具结果] ${jsonEncode(result)}');
           }
+        } else if (type == 'image') {
+          // 图片引用单独计数，避免写入空文本块
+          imagePartCount++;
         } else {
-          // 'text' 及其它类型按正文处理
-          if (textStr.isNotEmpty) texts.add(textStr);
+          // 'text' / 'info' 及其它类型按正文处理
+          if (textStr.isNotEmpty) {
+            texts.add(textStr);
+            hasPartText = true;
+          }
         }
       }
+    }
+
+    // 兼容部分旧/新消息把正文或思维链放在顶层字段的情况；
+    // 用 hasPartText 判断，避免仅有 tool-call 结果时吞掉顶层正文。
+    if (!hasPartText) {
+      final topContent = _stringOrNull(raw['content']) ?? '';
+      if (topContent.isNotEmpty) {
+        texts.insert(0, topContent);
+      }
+    }
+    if (reasoning.isEmpty) {
+      final topReasoning = _stringOrNull(raw['reasoningContent']) ?? '';
+      if (topReasoning.isNotEmpty) reasoning.add(topReasoning);
+    }
+
+    final rawError = raw['error'];
+    String? errorMessage;
+    if (rawError is String && rawError.trim().isNotEmpty) {
+      errorMessage = rawError.trim();
+    } else if (rawError != null) {
+      try {
+        final encoded = jsonEncode(rawError);
+        if (encoded.isNotEmpty && encoded != 'null' && encoded != '{}') {
+          errorMessage = encoded;
+        }
+      } catch (_) {}
     }
 
     final files = <ChatboxFileRef>[];
@@ -388,21 +719,29 @@ abstract final class BackupService {
         if (f is! Map<String, dynamic>) continue;
         files.add(
           ChatboxFileRef(
-            id: (f['id'] as String?) ?? '',
-            name: (f['name'] as String?) ?? '附件',
-            fileType: f['fileType'] as String?,
+            id: _stringOrNull(f['id']) ?? _stringOrNull(f['storageKey']) ?? '',
+            name: _stringOrNull(f['name']) ?? '附件',
+            fileType: _stringOrNull(f['fileType']),
             byteLength: (f['byteLength'] as num?)?.toInt(),
           ),
         );
       }
     }
 
+    final rawTs = (raw['timestamp'] as num?)?.toInt();
+    final timestampMs = (rawTs != null && rawTs > 0) ? rawTs : fallbackTimestampMs;
+    final modelId =
+        _stringOrNull(raw['model']) ?? _stringOrNull(raw['modelId']);
+
     return ChatboxMessage(
       role: role,
       content: texts.join('\n'),
       reasoningContent: reasoning.isEmpty ? null : reasoning.join('\n'),
-      timestampMs: (raw['timestamp'] as num?)?.toInt() ?? 0,
+      timestampMs: timestampMs,
       files: files,
+      modelId: (modelId != null && modelId.isNotEmpty) ? modelId : null,
+      errorMessage: errorMessage,
+      imagePartCount: imagePartCount,
     );
   }
 
@@ -424,40 +763,70 @@ abstract final class BackupService {
     List<ApiConfig> localConfigs,
   ) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final defaultConfig = _pickDefaultConfig(localConfigs);
     final conversations = <BackupConversation>[];
+    // 防止同一备份内不同克隆会话因同名+同首条消息时间戳被去重逻辑误吞
+    final usedKeys = <String>{};
 
     for (final s in chatbox.sessions) {
-      final config = _matchLocalConfig(s.provider, localConfigs) ??
-          defaultConfig;
-      final created = s.createdMs ?? now;
+      final title = s.title.trim().isEmpty ? '未命名会话' : s.title.trim();
+      var created = s.createdMs ?? now;
       final updated = s.updatedMs ?? created;
+      var dedupKey = '$title|$created';
+      if (usedKeys.contains(dedupKey)) {
+        if (s.fallbackCreatedMs != null &&
+            !usedKeys.contains('$title|${s.fallbackCreatedMs}')) {
+          created = s.fallbackCreatedMs!;
+          dedupKey = '$title|$created';
+        }
+        while (usedKeys.contains(dedupKey)) {
+          created++;
+          dedupKey = '$title|$created';
+        }
+      }
+      usedKeys.add(dedupKey);
 
-      final messages = s.messages
-          .map(
-            (m) => BackupMessage(
-              role: m.role,
-              content: m.content,
-              contentType: 'text',
-              status: 'done',
-              modelId: config == null ? s.modelId : null,
-              createdAt: m.timestampMs == 0 ? created : m.timestampMs,
-              reasoningContent: m.reasoningContent,
-            ),
-          )
-          .toList();
+      // 提取非默认 system 提示词到会话级 systemPrompt，避免续聊时丢失角色设定
+      String? systemPrompt;
+      final messages = <BackupMessage>[];
+      for (final m in s.messages) {
+        if (m.role == 'system' && systemPrompt == null) {
+          final trimmed = m.content.trim();
+          if (trimmed.isNotEmpty && trimmed != 'You are a helpful assistant.') {
+            systemPrompt = trimmed;
+          }
+        }
+        final hasAnyContent = m.content.isNotEmpty ||
+            (m.reasoningContent?.isNotEmpty ?? false) ||
+            (m.errorMessage?.isNotEmpty ?? false) ||
+            m.files.isNotEmpty ||
+            m.imagePartCount > 0;
+        if (!hasAnyContent) continue;
+
+        final hasError = m.errorMessage != null && m.errorMessage!.isNotEmpty;
+        messages.add(
+          BackupMessage(
+            role: m.role,
+            content: m.content,
+            contentType: 'text',
+            status: hasError ? 'error' : 'done',
+            modelId: m.modelId ?? s.modelId,
+            errorMessage: m.errorMessage,
+            createdAt: m.timestampMs == 0 ? created : m.timestampMs,
+            reasoningContent: m.reasoningContent,
+          ),
+        );
+      }
 
       conversations.add(
         BackupConversation(
-          title: s.title.trim().isEmpty ? '未命名会话' : s.title,
+          title: title,
           apiConfigRef: null,
           modelId: s.modelId,
+          systemPrompt: systemPrompt,
           temperature: s.temperature,
-          pinned: false,
+          pinned: s.pinned,
           archived: s.archived,
-          lastMessage: messages.isEmpty
-              ? ''
-              : messages.last.content,
+          lastMessage: messages.isEmpty ? '' : messages.last.content,
           updatedAt: updated,
           createdAt: created,
           messages: messages,
@@ -470,37 +839,6 @@ abstract final class BackupService {
       exportedAt: now,
       conversations: conversations,
     );
-  }
-
-  /// 选择默认配置：第一个启用；无启用则第一个；无配置返回 null。
-  static ApiConfig? _pickDefaultConfig(List<ApiConfig> configs) {
-    for (final c in configs) {
-      if (c.enabled) return c;
-    }
-    return configs.isEmpty ? null : configs.first;
-  }
-
-  /// 按 Chatbox provider 名匹配本地配置：
-  /// 1) 本地配置名不区分大小写等于 provider（如 `siliconflow`）；
-  /// 2) 本地配置名包含 provider 关键字；
-  /// 3) base_url 包含 provider 关键字。
-  static ApiConfig? _matchLocalConfig(
-    String? provider,
-    List<ApiConfig> configs,
-  ) {
-    if (provider == null || provider.isEmpty) return null;
-    final p = provider.toLowerCase().trim();
-    for (final c in configs) {
-      final name = c.name.toLowerCase();
-      if (name == p) return c;
-    }
-    for (final c in configs) {
-      final name = c.name.toLowerCase();
-      if (name.contains(p)) return c;
-      final url = c.baseUrl.toLowerCase();
-      if (url.contains(p)) return c;
-    }
-    return null;
   }
 
   // ---------------------------------------------------------------
@@ -529,6 +867,9 @@ abstract final class BackupService {
     final existingApis = await db.apiConfigRepository.getAll();
     final existingTemplates = await db.promptTemplateRepository.getAll();
     final existingConvos = await db.conversationRepository.getAll();
+    final seenConvoKeys = <String>{
+      for (final e in existingConvos) '${e.title}|${e.createdAt}',
+    };
     final existingTasks = await db.activeTaskRepository.getAll();
 
     final apiIdMap = <int, int>{};
@@ -536,9 +877,8 @@ abstract final class BackupService {
     final conversationIdMap = <int, int>{};
 
     await conn.transaction((txn) async {
-      // 1. settings：剔除凭据键后 upsert
-      for (final entry in data.settings.entries) {
-        if (isExcludedSettingKey(entry.key)) continue;
+      // 1. settings：剔除凭据键并剥离 MCP bearer_token 后 upsert
+      for (final entry in sanitizeSettings(data.settings).entries) {
         await txn.insert(
           'settings',
           {'key': entry.key, 'value': entry.value},
@@ -597,13 +937,13 @@ abstract final class BackupService {
 
       // 4. conversations + messages
       for (final c in data.conversations) {
-        final dup = existingConvos.any(
-          (e) => e.title == c.title && e.createdAt == c.createdAt,
-        );
-        if (dup) {
+        final convCreatedAt = c.createdAt == 0 ? now : c.createdAt;
+        final convoKey = '${c.title}|$convCreatedAt';
+        if (seenConvoKeys.contains(convoKey)) {
           report.conversationsSkipped++;
           continue;
         }
+        seenConvoKeys.add(convoKey);
         final apiConfigId = c.apiConfigRef == null
             ? null
             : apiIdMap[c.apiConfigRef];
@@ -747,7 +1087,7 @@ abstract final class BackupService {
     }
     if (isChatbox && report.conversationsImported > 0) {
       report.notes.add(
-        'Chatbox 附件仅包含引用信息、不含图片二进制，已跳过附件内容。',
+        'Chatbox 附件内容暂未随消息导入（旧版仅含引用，新版资源文件暂跳过）。',
       );
     }
     return report;

@@ -444,11 +444,16 @@ class BackupActiveTask {
 
 /// Chatbox 备份解析产物（zip 目录式结构，非本应用备份）。
 ///
-/// 真实结构（2026-10 实测）：
-/// - settings.json：全局设置（providers 含 apiKey 真身，解析时不外露）；
-/// - session-settings.json：默认模型、agent-soul、agent-memories；
-/// - copilots.json：自定义角色；
-/// - sessions/<uuid>/session.json：会话（name/messages/settings）。
+/// 兼容两种格式：
+/// - 旧版（v1/v2）：`sessions/<uuid>/session.json`；
+/// - 新版（formatVersion 3，`layout: "rows"`）：`manifest.json` +
+///   `sessions/<uuid>.jsonl`（行级 session/thread/message 树形结构）。
+///
+/// 其余元数据文件：
+/// - `settings.json`：全局设置（providers 含 apiKey 真身，解析时不外露）；
+/// - `session-settings.json`：默认模型、agent-soul、agent-memories；
+/// - `copilots.json`：自定义角色；
+/// - `resources.jsonl` + `resources/*`（v3）：附件资源清单与文件。
 class ChatboxZip {
   /// 会话列表（已按解析顺序稳定输出）。
   final List<ChatboxSession> sessions;
@@ -459,10 +464,14 @@ class ChatboxZip {
   /// 备份中出现的模型 id 集合（含 provider 前缀，如 Pro/deepseek-ai/DeepSeek-V3.1）。
   final Set<String> modelIds;
 
+  /// 备份格式版本（旧版无 manifest 时为 null，新版 v3 为 3）。
+  final int? formatVersion;
+
   const ChatboxZip({
     required this.sessions,
     required this.providers,
     required this.modelIds,
+    this.formatVersion,
   });
 
   /// 全部会话的消息总数。
@@ -470,7 +479,7 @@ class ChatboxZip {
       sessions.fold<int>(0, (sum, s) => sum + s.messages.length);
 }
 
-/// Chatbox 会话（session.json）。
+/// Chatbox 会话（旧版 session.json 或新版 sessions/<uuid>.jsonl）。
 class ChatboxSession {
   final String id; // uuid
   final String title; // name / threadName
@@ -479,7 +488,9 @@ class ChatboxSession {
   final double? temperature; // settings.temperature
   final int? maxContextMessageCount;
   final List<ChatboxMessage> messages;
-  final bool archived; // archivedAt 存在即视为已归档
+  final bool archived; // archivedAt 非空即视为已归档
+  final bool pinned; // starred == true
+  final int? fallbackCreatedMs; // meta.createdAt / thread.createdAt（无消息或去重消歧时使用）
 
   const ChatboxSession({
     required this.id,
@@ -490,24 +501,28 @@ class ChatboxSession {
     this.maxContextMessageCount,
     required this.messages,
     this.archived = false,
+    this.pinned = false,
+    this.fallbackCreatedMs,
   });
 
   int? get createdMs {
-    if (messages.isEmpty) return null;
+    if (messages.isEmpty) return fallbackCreatedMs;
     var min = messages.first.timestampMs;
     for (final m in messages) {
-      if (m.timestampMs < min) min = m.timestampMs;
+      if (m.timestampMs > 0 && (min == 0 || m.timestampMs < min)) {
+        min = m.timestampMs;
+      }
     }
-    return min;
+    return min == 0 ? fallbackCreatedMs : min;
   }
 
   int? get updatedMs {
-    if (messages.isEmpty) return null;
+    if (messages.isEmpty) return fallbackCreatedMs;
     var max = messages.first.timestampMs;
     for (final m in messages) {
       if (m.timestampMs > max) max = m.timestampMs;
     }
-    return max;
+    return max == 0 ? fallbackCreatedMs : max;
   }
 }
 
@@ -518,6 +533,9 @@ class ChatboxMessage {
   final String? reasoningContent;
   final int timestampMs;
   final List<ChatboxFileRef> files;
+  final String? modelId;
+  final String? errorMessage;
+  final int imagePartCount;
 
   const ChatboxMessage({
     required this.role,
@@ -525,6 +543,9 @@ class ChatboxMessage {
     this.reasoningContent,
     required this.timestampMs,
     this.files = const [],
+    this.modelId,
+    this.errorMessage,
+    this.imagePartCount = 0,
   });
 }
 

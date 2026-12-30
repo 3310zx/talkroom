@@ -256,6 +256,35 @@ void main() {
       expect(parsed.activeTasks.single.apiConfigRef, 7);
     });
 
+    test('sanitizeSettings 剔除 sync_/cloud_sync_ 并剥离 MCP bearer_token', () {
+      final sanitized = BackupService.sanitizeSettings({
+        'theme_mode': 'dark',
+        'sync_device_token': 'lan-secret',
+        'cloud_sync_enabled': '1',
+        'cloud_sync_url': 'https://example.workers.dev',
+        'cloud_sync_token': 'cf-secret',
+        'mcp_servers_json': jsonEncode([
+          {
+            'id': 'mcp-1',
+            'name': 'Demo',
+            'url': 'https://mcp.example.com',
+            'bearer_token': 'mcp-secret-token',
+            'enabled': true,
+          },
+        ]),
+      });
+
+      expect(sanitized.containsKey('theme_mode'), isTrue);
+      expect(sanitized.containsKey('sync_device_token'), isFalse);
+      expect(sanitized.containsKey('cloud_sync_enabled'), isFalse);
+      expect(sanitized.containsKey('cloud_sync_url'), isFalse);
+      expect(sanitized.containsKey('cloud_sync_token'), isFalse);
+      final mcp = jsonDecode(sanitized['mcp_servers_json']!) as List;
+      expect((mcp.single as Map)['name'], 'Demo');
+      expect((mcp.single as Map)['bearer_token'], isEmpty);
+      expect(sanitized.toString(), isNot(contains('mcp-secret-token')));
+    });
+
     test('不支持的 schema 版本抛出 FormatException', () {
       final bad = _sampleBackup().toJson()..['schema_version'] = 999;
       expect(() => BackupData.fromJson(bad), throwsFormatException);
@@ -508,6 +537,207 @@ void main() {
   group('真实 Chatbox 备份验证', () {
     const realPath =
         '/Users/a28345/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid_81itv7ezhua622_01b4/msg/file/2026-10/chatbox-backup-2026-10-10.zip';
+
+    test('Chatbox v3 (rows/jsonl) zip 识别、主分支还原、元数据与导入', () async {
+      final archive = Archive();
+      archive.addFile(ArchiveFile(
+        'manifest.json',
+        0,
+        utf8.encode(jsonEncode({
+          'format': 'chatbox-backup',
+          'formatVersion': 3,
+          'layout': 'rows',
+        })),
+      ));
+      archive.addFile(ArchiveFile(
+        'settings.json',
+        0,
+        utf8.encode(jsonEncode({
+          'providers': {
+            'deepseek': {'apiKey': 'sk-secret-v3-never-leak'},
+          },
+        })),
+      ));
+      final jsonlLines = [
+        jsonEncode({
+          'type': 'session',
+          'session': {
+            'id': 's-v3-1',
+            'type': 'chat',
+            'name': '新版备份会话',
+            'settings': {'provider': 'deepseek', 'modelId': 'deepseek-chat'},
+            'activeThreadId': 't-v3-1',
+            'starred': true,
+            'archivedAt': 1750000000000,
+          },
+          'meta': {'sortOrder': 1750000000000, 'createdAt': 1750000000000},
+        }),
+        jsonEncode({
+          'type': 'thread',
+          'thread': {
+            'sessionId': 's-v3-1',
+            'threadId': 't-v3-1',
+            'name': '新版备份会话',
+            'createdAt': 1750000000000,
+            'rootMessageId': 'm1',
+          },
+        }),
+        jsonEncode({
+          'type': 'message',
+          'message': {
+            'sessionId': 's-v3-1',
+            'threadId': 't-v3-1',
+            'messageId': 'm1',
+            'parentMessageId': null,
+            'activeChildId': 'm2-active',
+            'createdAt': 1750000001000,
+            'message': {
+              'id': 'm1',
+              'role': 'user',
+              'contentParts': [
+                {'type': 'text', 'text': '你好 v3'},
+              ],
+            },
+          },
+        }),
+        // 旧分支（不应被混入）
+        jsonEncode({
+          'type': 'message',
+          'message': {
+            'sessionId': 's-v3-1',
+            'threadId': 't-v3-1',
+            'messageId': 'm2-old',
+            'parentMessageId': 'm1',
+            'activeChildId': null,
+            'createdAt': 1750000002000,
+            'message': {
+              'id': 'm2-old',
+              'role': 'assistant',
+              'contentParts': [
+                {'type': 'text', 'text': '被替换掉的旧回复'},
+              ],
+              'timestamp': 1750000002000,
+            },
+          },
+        }),
+        // 活跃分支（含顶层 reasoningContent 回退与 dict 类型 tool-call 结果）
+        jsonEncode({
+          'type': 'message',
+          'message': {
+            'sessionId': 's-v3-1',
+            'threadId': 't-v3-1',
+            'messageId': 'm2-active',
+            'parentMessageId': 'm1',
+            'activeChildId': null,
+            'createdAt': 1750000003000,
+            'message': {
+              'id': 'm2-active',
+              'role': 'assistant',
+              'contentParts': [
+                {'type': 'tool-call', 'toolName': 'save_memory', 'result': {'ok': true}},
+                {'type': 'image', 'storageKey': 'picture:1'},
+              ],
+              'content': '活跃回复正文',
+              'reasoningContent': '顶层思维链',
+              'timestamp': 1750000003000,
+              'files': [
+                {'storageKey': 'file:abc', 'name': 'notes.txt', 'fileType': 'text/plain', 'byteLength': 512},
+              ],
+            },
+          },
+        }),
+      ].join('\n');
+      archive.addFile(ArchiveFile(
+        'sessions/s-v3-1.jsonl',
+        0,
+        utf8.encode(jsonlLines),
+      ));
+      final bytes = ZipEncoder().encode(archive);
+
+      expect(BackupService.detectBackupType(bytes), BackupFileType.chatboxZip);
+      final chatbox = BackupService.parseChatboxZip(bytes);
+      expect(chatbox.formatVersion, 3);
+      expect(chatbox.providers, contains('deepseek'));
+      expect(chatbox.sessions, hasLength(1));
+
+      final session = chatbox.sessions.single;
+      expect(session.title, '新版备份会话');
+      expect(session.archived, isTrue);
+      expect(session.pinned, isTrue);
+      expect(session.messages, hasLength(2));
+      expect(session.messages.first.timestampMs, 1750000001000);
+      expect(session.messages.last.content, contains('活跃回复正文'));
+      expect(session.messages.last.content, contains('[工具结果] {"ok":true}'));
+      expect(session.messages.last.content, isNot(contains('旧回复')));
+      expect(session.messages.last.reasoningContent, '顶层思维链');
+      expect(session.messages.last.imagePartCount, 1);
+      expect(session.messages.last.files.single.id, 'file:abc');
+
+      // 归一化并事务导入
+      final db = await _openMemoryDb();
+      final appDb = AppDatabase.forTesting(db);
+      final mapped = BackupService.mapChatboxToBackup(chatbox, const []);
+      final report = await BackupService.importBackup(appDb, mapped, isChatbox: true);
+      expect(report.conversationsImported, 1);
+      expect(report.messagesImported, 2);
+      final conv = (await db.query('conversations')).single;
+      expect(conv['pinned'], 1);
+      expect(conv['archived'], 1);
+      await db.close();
+    });
+
+    test('解析真实 Chatbox v3 备份（2026-12-30）', () async {
+      const v3Path =
+          '/Users/a28345/.gemini/antigravity/brain/cfbe3643-1163-4a3b-bc77-2ac5d00e9751/.user_uploaded/media_1798615059708_8a5c89a5.zip';
+      final file = File(v3Path);
+      if (!file.existsSync()) {
+        markTestSkipped('v3 附件不在当前环境，跳过真实备份验证');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      final detected = BackupService.detectAndParseBackup(bytes);
+      expect(detected.type, BackupFileType.chatboxZip);
+      final zip = detected.chatboxData!;
+
+      expect(zip.formatVersion, 3);
+      expect(zip.sessions, hasLength(69));
+      expect(zip.messagesCount, 2865);
+      expect(zip.providers, isNotEmpty);
+      expect(zip.sessions.where((s) => s.archived).length, 2);
+      expect(zip.sessions.where((s) => s.pinned).length, 6);
+
+      for (final s in zip.sessions) {
+        expect(s.title, isNotEmpty);
+        for (final m in s.messages) {
+          expect(['system', 'user', 'assistant', 'tool'], contains(m.role));
+        }
+      }
+
+      // 全量事务导入内存库验证：首次 69 个会话全导入（含克隆同名会话），二次导入全部去重跳过
+      final db = await _openMemoryDb();
+      final appDb = AppDatabase.forTesting(db);
+      final mapped = BackupService.mapChatboxToBackup(zip, const []);
+      expect(
+        mapped.conversations.where((c) => c.systemPrompt != null).length,
+        12,
+      );
+      final expectedMsgCount = mapped.conversations
+          .fold<int>(0, (sum, c) => sum + c.messages.length);
+      expect(expectedMsgCount, lessThan(2865));
+      expect(expectedMsgCount, greaterThan(2850));
+
+      final report = await BackupService.importBackup(appDb, mapped, isChatbox: true);
+      expect(report.conversationsImported, 69);
+      expect(report.messagesImported, expectedMsgCount);
+
+      final errorRows = await db.query('messages', where: "status = 'error'");
+      expect(errorRows.length, 4);
+
+      final secondReport = await BackupService.importBackup(appDb, mapped, isChatbox: true);
+      expect(secondReport.conversationsImported, 0);
+      expect(secondReport.conversationsSkipped, 69);
+      await db.close();
+    });
 
     test('解析真实备份：会话 37、消息 1497、附件引用可统计', () async {
       final file = File(realPath);

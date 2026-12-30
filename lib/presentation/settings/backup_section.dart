@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -111,19 +111,21 @@ class BackupSection extends ConsumerWidget {
     }
 
     try {
-      final type = BackupService.detectBackupType(bytes);
+      // 单次解压/解析，并放到后台 Isolate（Web 端回退主线程），避免大备份卡住 UI
+      final result = await compute(
+        _parseBackupInBackground,
+        bytes,
+      );
       final db = ref.read(appDatabaseProvider);
-      switch (type) {
+      switch (result.type) {
         case BackupFileType.talkroom:
-          final backup = BackupService.parseBackupJson(
-            BackupService.decodeUtf8(bytes),
-          );
+          final backup = result.talkroomData!;
           if (!context.mounted) return;
           final confirmed = await _confirmTalkroom(context, ref, backup);
           if (confirmed != true || !context.mounted) return;
           await _runImport(context, ref, db, backup, isChatbox: false);
         case BackupFileType.chatboxZip:
-          final chatbox = BackupService.parseChatboxZip(bytes);
+          final chatbox = result.chatboxData!;
           if (chatbox.sessions.isEmpty) {
             messenger
               ..hideCurrentSnackBar()
@@ -157,11 +159,15 @@ class BackupSection extends ConsumerWidget {
     }
   }
 
+  static BackupDetectResult _parseBackupInBackground(Uint8List bytes) {
+    return BackupService.detectAndParseBackup(bytes);
+  }
+
   static int _countChatboxFiles(ChatboxZip chatbox) {
     var total = 0;
     for (final s in chatbox.sessions) {
       for (final m in s.messages) {
-        total += m.files.length;
+        total += m.files.length + m.imagePartCount;
       }
     }
     return total;
@@ -230,8 +236,11 @@ class BackupSection extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('识别为 Chatbox 备份：${chatbox.sessions.length} 个会话，'
-                  '${chatbox.messagesCount} 条消息'),
+              Text(
+                '识别为 Chatbox 备份'
+                '${chatbox.formatVersion != null ? '（v${chatbox.formatVersion}）' : ''}：'
+                '${chatbox.sessions.length} 个会话，${chatbox.messagesCount} 条消息',
+              ),
               if (providerNames.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text('涉及服务商：${providerNames.join('、')}'),
@@ -239,8 +248,8 @@ class BackupSection extends ConsumerWidget {
               if (attachmentsSkipped > 0) ...[
                 const SizedBox(height: 8),
                 Text(
-                  '会话中包含 $attachmentsSkipped 个文件引用，'
-                  '备份未含图片二进制，导入时将跳过附件内容。',
+                  '会话中包含 $attachmentsSkipped 个文件/图片引用，'
+                  '导入时将暂跳过附件内容。',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
               ],
