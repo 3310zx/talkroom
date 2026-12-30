@@ -1599,17 +1599,37 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       //      再按「摘要 + 尾部最近消息」组装请求（参考 deepx-code 分层方案）。
       //      压缩失败静默降级（保留原状，不影响本次发送，下次再试）。
       final compressionConfig = ContextCompressionConfig.fromSettings(settings);
-      // 记忆注入（功能三）：置顶优先 + 最近，上限 5 条 / 2000 字（决策 D6）。
-      // v1.2.25（P2-02）：提前到压缩判定之前构造，估算与真实组装复用同一份。
-      final memories = await ref
-          .read(appDatabaseProvider)
-          .memoryRepository
-          .listByConversation(conversationId);
+      final globalMemoryEnabled =
+          settings[AppConstants.settingGlobalMemoryEnabled] == '1';
+      final autoMemoryToolEnabled = globalMemoryEnabled &&
+          settings[AppConstants.settingAutoMemoryToolEnabled] != '0';
+      final chatHistoryToolEnabled =
+          settings[AppConstants.settingChatHistoryToolEnabled] == '1';
+      // 记忆注入：全局记忆（开关开启时，置顶优先 + 最近，上限 20 条 / 2000 字）
+      // + 当前会话记忆（上限 5 条 / 2000 字），自动去重。
+      final memoryRepo = ref.read(appDatabaseProvider).memoryRepository;
       final memoryLines = <String>[];
+      final seenMemoryTexts = <String>{};
+      if (globalMemoryEnabled) {
+        final globalMemories = await memoryRepo.listGlobal();
+        var globalChars = 0;
+        for (final item
+            in globalMemories.take(AppConstants.globalMemoryInjectMaxCount)) {
+          final line = item.content.trim();
+          if (line.isEmpty || !seenMemoryTexts.add(line)) continue;
+          if (globalChars + line.length >
+              AppConstants.globalMemoryInjectMaxChars) {
+            break;
+          }
+          globalChars += line.length;
+          memoryLines.add('- [全局] $line');
+        }
+      }
+      final memories = await memoryRepo.listByConversation(conversationId);
       var memoryChars = 0;
       for (final item in memories.take(AppConstants.memoryInjectMaxCount)) {
         final line = item.content.trim();
-        if (line.isEmpty) continue;
+        if (line.isEmpty || !seenMemoryTexts.add(line)) continue;
         if (memoryChars + line.length > AppConstants.memoryInjectMaxChars) {
           break;
         }
@@ -1682,12 +1702,19 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       // 功能一：消息变体附加指令由 [ContextAssembler] 作为独立 user 段追加
       //（不落库、不篡改原文，并已计入 token 预算）。
 
-      // 7) SSE 流式请求（支持 Tool Calling / 内置网页抓取 / HTTP MCP 多轮调用）。
+      // 7) SSE 流式请求（支持 Tool Calling / 内置网页抓取 / 内置全局记忆 / HTTP MCP 多轮调用）。
       final mcpClient = McpHttpClient();
       final availableTools = <McpToolDefinition>[];
       final serverById = <String, McpServerConfig>{};
       if (settings[AppConstants.settingWebFetchEnabled] == '1') {
         availableTools.add(McpHttpClient.builtinWebFetchTool);
+      }
+      if (autoMemoryToolEnabled) {
+        availableTools.add(McpHttpClient.builtinSaveMemoryTool);
+        availableTools.add(McpHttpClient.builtinDeleteMemoryTool);
+      }
+      if (chatHistoryToolEnabled) {
+        availableTools.add(McpHttpClient.builtinSearchChatHistoryTool);
       }
       final mcpServers = McpServerConfig.decodeList(
         settings[AppConstants.settingMcpServers],
@@ -1770,6 +1797,96 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                 def.name == 'fetch_webpage') {
               toolOutput =
                   await mcpClient.fetchWebpage(args['url'] as String? ?? '');
+            } else if (def.serverId == '_builtin' &&
+                def.name == 'save_memory') {
+              final memContent =
+                  (args['content'] as String? ?? '').trim();
+              if (memContent.isEmpty) {
+                toolOutput = '已忽略：记忆内容为空';
+              } else {
+                final existingGlobal = await memoryRepo.listGlobal();
+                final dup = existingGlobal
+                    .any((m) => m.content.trim() == memContent);
+                if (dup) {
+                  toolOutput = '记忆已存在，无需重复保存';
+                } else {
+                  final ts = DateTime.now().millisecondsSinceEpoch;
+                  final insertedId = await memoryRepo.insert(MemoryItem(
+                    conversationId: null,
+                    content: memContent,
+                    kind: 'auto',
+                    createdAt: ts,
+                    updatedAt: ts,
+                  ));
+                  ref.invalidate(allMemoriesProvider);
+                  ref.invalidate(globalMemoriesProvider);
+                  toolOutput = '已保存全局记忆（id=$insertedId）：$memContent';
+                  if (mounted) {
+                    final preview = memContent.length > 36
+                        ? '${memContent.substring(0, 36)}…'
+                        : memContent;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text('✨ 已更新记忆：$preview'),
+                          duration: const Duration(seconds: 5),
+                          action: SnackBarAction(
+                            label: '撤销',
+                            onPressed: () async {
+                              await memoryRepo.delete(insertedId);
+                              ref.invalidate(allMemoriesProvider);
+                              ref.invalidate(globalMemoriesProvider);
+                            },
+                          ),
+                        ),
+                      );
+                  }
+                }
+              }
+            } else if (def.serverId == '_builtin' &&
+                def.name == 'delete_memory') {
+              final kw = (args['keyword'] as String? ?? '').trim();
+              if (kw.isEmpty) {
+                toolOutput = '错误：缺少 keyword 参数';
+              } else {
+                final deleted = await memoryRepo.deleteGlobalByKeyword(kw);
+                if (deleted > 0) {
+                  ref.invalidate(allMemoriesProvider);
+                  ref.invalidate(globalMemoriesProvider);
+                  if (mounted) {
+                    _showSnack('已按要求遗忘 $deleted 条全局记忆');
+                  }
+                }
+                toolOutput = deleted > 0
+                    ? '已删除 $deleted 条包含「$kw」的全局记忆'
+                    : '未找到包含「$kw」的全局记忆';
+              }
+            } else if (def.serverId == '_builtin' &&
+                def.name == 'search_chat_history') {
+              final q = (args['query'] as String? ?? '').trim();
+              if (q.isEmpty) {
+                toolOutput = '错误：缺少 query 参数';
+              } else {
+                final hits = await ref
+                    .read(appDatabaseProvider)
+                    .messageRepository
+                    .searchMessages(q, limit: 6);
+                if (hits.isEmpty) {
+                  toolOutput = '未在历史聊天中找到与「$q」相关的记录';
+                } else {
+                  final lines = <String>[];
+                  for (final h in hits) {
+                    final snippet = h.message.content.trim();
+                    final clipped = snippet.length > 260
+                        ? '${snippet.substring(0, 260)}…'
+                        : snippet;
+                    lines.add(
+                        '- [会话「${h.conversationTitle}」/${h.message.role}] $clipped');
+                  }
+                  toolOutput = '找到 ${hits.length} 条相关历史记录：\n${lines.join('\n')}';
+                }
+              }
             } else {
               final srv = serverById[def.serverId];
               toolOutput = srv == null

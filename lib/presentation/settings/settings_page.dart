@@ -285,11 +285,37 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.bookmark_outline),
             title: const Text('记忆库'),
-            subtitle: const Text('浏览 / 搜索 / 添加 / 删除 / 置顶对话记忆'),
+            subtitle: const Text('浏览 / 搜索 / 添加 / 删除 / 置顶全局与会话记忆'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const MemoriesPage()),
             ),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.auto_awesome_outlined),
+            title: const Text('跨会话全局记忆（GPT 风格）'),
+            subtitle: const Text('开启后自动将全局记忆注入所有新对话（默认关闭）'),
+            value: settings[AppConstants.settingGlobalMemoryEnabled] == '1',
+            onChanged: (v) => ref
+                .read(settingsProvider.notifier)
+                .set(AppConstants.settingGlobalMemoryEnabled, v ? '1' : '0'),
+          ),
+          if (settings[AppConstants.settingGlobalMemoryEnabled] == '1')
+            SwitchListTile(
+              secondary: const Icon(Icons.psychology_outlined),
+              title: const Text('允许 AI 自动保存/遗忘记忆'),
+              subtitle: const Text('对话中自动识别长期偏好并写入记忆库，支持一键撤销'),
+              value: settings[AppConstants.settingAutoMemoryToolEnabled] != '0',
+              onChanged: (v) => ref.read(settingsProvider.notifier).set(
+                  AppConstants.settingAutoMemoryToolEnabled, v ? '1' : '0'),
+            ),
+          SwitchListTile(
+            secondary: const Icon(Icons.history_edu_outlined),
+            title: const Text('允许 AI 检索历史聊天记录'),
+            subtitle: const Text('按需通过本地全文检索回忆过往会话片段（默认关闭）'),
+            value: settings[AppConstants.settingChatHistoryToolEnabled] == '1',
+            onChanged: (v) => ref.read(settingsProvider.notifier).set(
+                AppConstants.settingChatHistoryToolEnabled, v ? '1' : '0'),
           ),
 
           const BackupSection(),

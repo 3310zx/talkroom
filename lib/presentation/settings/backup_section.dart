@@ -8,8 +8,10 @@ import '../../application/providers/active_tasks_provider.dart';
 import '../../application/providers/api_configs_provider.dart';
 import '../../application/providers/conversations_provider.dart';
 import '../../application/providers/database_provider.dart';
+import '../../application/providers/memories_provider.dart';
 import '../../application/providers/prompt_templates_provider.dart';
 import '../../application/providers/settings_provider.dart';
+import '../../core/constants.dart';
 import '../../data/database/app_database.dart';
 import '../../services/backup/backup_file.dart';
 import '../../services/backup/backup_models.dart';
@@ -133,16 +135,26 @@ class BackupSection extends ConsumerWidget {
             return;
           }
           final localConfigs = ref.read(apiConfigsProvider);
-          final mapped = BackupService.mapChatboxToBackup(chatbox, localConfigs);
+          final localGlobalPrompt =
+              (ref.read(settingsProvider)[AppConstants.settingGlobalPrompt] ??
+                      '')
+                  .trim();
           final attachmentsSkipped = _countChatboxFiles(chatbox);
           if (!context.mounted) return;
-          final confirmed = await _confirmChatbox(
+          final options = await _confirmChatbox(
             context,
             chatbox,
-            mapped,
             attachmentsSkipped,
+            defaultImportSoul: localGlobalPrompt.isEmpty,
           );
-          if (confirmed != true || !context.mounted) return;
+          if (options == null || !context.mounted) return;
+          final mapped = BackupService.mapChatboxToBackup(
+            chatbox,
+            localConfigs,
+            includeCopilots: options.includeCopilots,
+            includeAgentSoul: options.includeAgentSoul,
+            includeAgentMemories: options.includeAgentMemories,
+          );
           await _runImport(context, ref, db, mapped,
               isChatbox: true, attachmentsSkipped: attachmentsSkipped);
         case BackupFileType.unknown:
@@ -220,58 +232,109 @@ class BackupSection extends ConsumerWidget {
     );
   }
 
-  Future<bool?> _confirmChatbox(
+  Future<({bool includeCopilots, bool includeAgentMemories, bool includeAgentSoul})?>
+      _confirmChatbox(
     BuildContext context,
     ChatboxZip chatbox,
-    BackupData mapped,
-    int attachmentsSkipped,
-  ) {
+    int attachmentsSkipped, {
+    required bool defaultImportSoul,
+  }) {
     final providerNames = chatbox.providers.toList()..sort();
-    return showDialog<bool>(
+    var includeCopilots = chatbox.copilots.isNotEmpty;
+    var includeAgentMemories = chatbox.agentMemories.isNotEmpty;
+    var includeAgentSoul =
+        (chatbox.agentSoul?.isNotEmpty ?? false) && defaultImportSoul;
+    final resolvedAttachments = chatbox.resolvedAttachmentsCount;
+
+    return showDialog<
+        ({bool includeCopilots, bool includeAgentMemories, bool includeAgentSoul})>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('导入 Chatbox 备份'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '识别为 Chatbox 备份'
-                '${chatbox.formatVersion != null ? '（v${chatbox.formatVersion}）' : ''}：'
-                '${chatbox.sessions.length} 个会话，${chatbox.messagesCount} 条消息',
-              ),
-              if (providerNames.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text('涉及服务商：${providerNames.join('、')}'),
-              ],
-              if (attachmentsSkipped > 0) ...[
-                const SizedBox(height: 8),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('导入 Chatbox 备份'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  '会话中包含 $attachmentsSkipped 个文件/图片引用，'
-                  '导入时将暂跳过附件内容。',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  '识别为 Chatbox 备份'
+                  '${chatbox.formatVersion != null ? '（v${chatbox.formatVersion}）' : ''}：'
+                  '${chatbox.sessions.length} 个会话，${chatbox.messagesCount} 条消息',
+                ),
+                if (providerNames.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text('涉及服务商：${providerNames.join('、')}'),
+                ],
+                if (resolvedAttachments > 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '包含 $resolvedAttachments 个实体附件（图片/文本），将随消息一并导入。',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+                if (attachmentsSkipped > 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '另有 $attachmentsSkipped 个无实体数据的文件/图片引用，导入时将跳过。',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+                if (chatbox.copilots.isNotEmpty)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: includeCopilots,
+                    onChanged: (v) =>
+                        setState(() => includeCopilots = v ?? false),
+                    title: Text('导入 ${chatbox.copilots.length} 个角色为 Prompt 模板'),
+                  ),
+                if (chatbox.agentMemories.isNotEmpty)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: includeAgentMemories,
+                    onChanged: (v) =>
+                        setState(() => includeAgentMemories = v ?? false),
+                    title:
+                        Text('导入 ${chatbox.agentMemories.length} 条全局记忆到记忆库'),
+                  ),
+                if (chatbox.agentSoul?.isNotEmpty ?? false)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: includeAgentSoul,
+                    onChanged: (v) =>
+                        setState(() => includeAgentSoul = v ?? false),
+                    title: const Text('导入 Agent Soul 为全局提示词'),
+                    subtitle: defaultImportSoul
+                        ? null
+                        : const Text('本机已有全局提示词，勾选将会覆盖'),
+                  ),
+                const SizedBox(height: 8),
+                const Text(
+                  '会话将映射到本地服务商配置（未匹配到相同服务商时使用默认配置），'
+                  '导入不会删除现有数据。',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
               ],
-              const SizedBox(height: 8),
-              const Text(
-                '会话将映射到本地服务商配置（未匹配到相同服务商时使用默认配置），'
-                '映射详情见导入报告。导入不会删除现有数据。',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop((
+                includeCopilots: includeCopilots,
+                includeAgentMemories: includeAgentMemories,
+                includeAgentSoul: includeAgentSoul,
+              )),
+              child: const Text('确认导入'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('确认导入'),
-          ),
-        ],
       ),
     );
   }
@@ -338,6 +401,8 @@ class BackupSection extends ConsumerWidget {
         ref.read(promptTemplatesProvider.notifier).load(),
         ref.read(activeTasksProvider.notifier).load(),
       ]);
+      ref.invalidate(allMemoriesProvider);
+      ref.invalidate(globalMemoriesProvider);
     } catch (e) {
       navigator.pop(); // 关闭进度框
       messenger

@@ -131,6 +131,64 @@ class McpHttpClient {
     },
   );
 
+  /// 内置记忆保存工具（类似 GPT 官端 Saved Memories / bio）。
+  static const McpToolDefinition builtinSaveMemoryTool = McpToolDefinition(
+    serverId: '_builtin',
+    serverName: '内置记忆',
+    name: 'save_memory',
+    description:
+        '当用户透露长期有效的偏好、身份、写作风格、常用技术栈、重要人际/项目设定，'
+        '或明确要求记住某事时，将其浓缩为一条简短事实保存到跨会话全局记忆库。'
+        '不要保存临时性问答或敏感密钥。',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'content': {
+          'type': 'string',
+          'description': '简明客观的一句话长期记忆（建议不超过 120 字）',
+        },
+      },
+      'required': ['content'],
+    },
+  );
+
+  /// 内置记忆遗忘工具。
+  static const McpToolDefinition builtinDeleteMemoryTool = McpToolDefinition(
+    serverId: '_builtin',
+    serverName: '内置记忆',
+    name: 'delete_memory',
+    description: '当用户要求忘掉或纠正某条已保存的长期记忆时，按关键词删除匹配的全局记忆。',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'keyword': {
+          'type': 'string',
+          'description': '要删除记忆中的关键词',
+        },
+      },
+      'required': ['keyword'],
+    },
+  );
+
+  /// 内置历史聊天检索工具（复用本地 SQLite FTS5 全文检索）。
+  static const McpToolDefinition builtinSearchChatHistoryTool =
+      McpToolDefinition(
+    serverId: '_builtin',
+    serverName: '内置记忆',
+    name: 'search_chat_history',
+    description: '在用户的历史会话记录中按关键词检索过往讨论片段，用于回忆以前聊过的话题或设定。',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'query': {
+          'type': 'string',
+          'description': '检索关键词（简短精确的词组效果最好）',
+        },
+      },
+      'required': ['query'],
+    },
+  );
+
   /// 列出单个 MCP 服务器提供的工具列表。
   Future<List<McpToolDefinition>> listTools(McpServerConfig server) async {
     final result = await _rpcCall(server, 'tools/list', const {});

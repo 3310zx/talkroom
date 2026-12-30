@@ -16,6 +16,16 @@ class AboutPage extends StatelessWidget {
   /// 内置更新日志（中文）：最新版本在前，历史版本简列。
   static const List<({String version, String notes})> kChangelog = [
     (
+      version: 'v1.2.34',
+      notes:
+          '新增：GPT 风格跨会话全局记忆（数据库 v17，默认关闭可在设置中按需开启），'
+          '包含「跨会话全局记忆」「允许 AI 自动保存/遗忘记忆」「允许 AI 检索历史聊天记录」三项独立开关，'
+          '支持内置 save_memory / delete_memory / search_chat_history 工具、更新记忆后一键撤销提示，'
+          '以及记忆库全局/会话分栏管理；'
+          '增强：Chatbox v3 备份完整导入 resources/* 实体图片与文本附件、copilots.json（Prompt 模板）、'
+          'agent-memories（全局记忆库）与可选 agent-soul（全局提示词）。',
+    ),
+    (
       version: 'v1.2.33',
       notes:
           '新增：兼容 Chatbox 新版备份格式（formatVersion 3，manifest.json + sessions/*.jsonl），'

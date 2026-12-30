@@ -226,6 +226,17 @@ Future<Database> _openMemoryDb({bool enforceTitleCheck = false}) async {
       name TEXT NOT NULL, content TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     )''');
+  await db.execute('''
+    CREATE TABLE memories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER,
+      content TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'manual',
+      source_message_id INTEGER,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )''');
   return db;
 }
 
@@ -705,6 +716,10 @@ void main() {
       expect(zip.providers, isNotEmpty);
       expect(zip.sessions.where((s) => s.archived).length, 2);
       expect(zip.sessions.where((s) => s.pinned).length, 6);
+      expect(zip.copilots, hasLength(2));
+      expect(zip.agentMemories, hasLength(11));
+      expect(zip.agentSoul, isNotNull);
+      expect(zip.resolvedAttachmentsCount, greaterThan(0));
 
       for (final s in zip.sessions) {
         expect(s.title, isNotEmpty);
@@ -713,10 +728,16 @@ void main() {
         }
       }
 
-      // 全量事务导入内存库验证：首次 69 个会话全导入（含克隆同名会话），二次导入全部去重跳过
+      // 全量事务导入内存库验证：首次 69 个会话 + 2 模板 + 11 全局记忆 + Agent Soul + 实体附件
       final db = await _openMemoryDb();
       final appDb = AppDatabase.forTesting(db);
-      final mapped = BackupService.mapChatboxToBackup(zip, const []);
+      final mapped = BackupService.mapChatboxToBackup(
+        zip,
+        const [],
+        includeCopilots: true,
+        includeAgentMemories: true,
+        includeAgentSoul: true,
+      );
       expect(
         mapped.conversations.where((c) => c.systemPrompt != null).length,
         12,
@@ -729,13 +750,21 @@ void main() {
       final report = await BackupService.importBackup(appDb, mapped, isChatbox: true);
       expect(report.conversationsImported, 69);
       expect(report.messagesImported, expectedMsgCount);
+      expect(report.promptTemplatesImported, 2);
+      expect(report.globalMemoriesImported, 11);
+      expect(report.settingsImported, 1); // global_prompt (agent-soul)
+      expect(report.attachmentsImported, greaterThan(0));
 
       final errorRows = await db.query('messages', where: "status = 'error'");
       expect(errorRows.length, 4);
+      final globalMems = await appDb.memoryRepository.listGlobal();
+      expect(globalMems, hasLength(11));
 
       final secondReport = await BackupService.importBackup(appDb, mapped, isChatbox: true);
       expect(secondReport.conversationsImported, 0);
       expect(secondReport.conversationsSkipped, 69);
+      expect(secondReport.globalMemoriesImported, 0);
+      expect(secondReport.globalMemoriesSkipped, 11);
       await db.close();
     });
 

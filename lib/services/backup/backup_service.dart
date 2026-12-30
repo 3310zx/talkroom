@@ -372,11 +372,91 @@ abstract final class BackupService {
     return _parseChatboxArchive(archive);
   }
 
+  static const int _maxResourceImageBytes = 5 * 1024 * 1024;
+  static const int _maxResourceTextChars = 100000;
+
   static ChatboxZip _parseChatboxArchive(Archive archive) {
     final sessions = <ChatboxSession>[];
     final providers = <String>{};
     final modelIds = <String>{};
+    final copilots = <ChatboxCopilot>[];
+    final agentMemories = <ChatboxMemoryEntry>[];
+    String? agentSoul;
     int? formatVersion;
+
+    // 预索引全部条目并解析 resources.jsonl / copilots.json / session-settings.json
+    final filesByName = <String, ArchiveFile>{};
+    for (final file in archive.files) {
+      if (file.isFile) filesByName[file.name] = file;
+    }
+
+    final resourcesById = <String, Map<String, dynamic>>{};
+    final resIndexFile = filesByName['resources.jsonl'];
+    if (resIndexFile != null) {
+      try {
+        final text = decodeUtf8(resIndexFile.content as List<int>);
+        for (final rawLine in const LineSplitter().convert(text)) {
+          final line = rawLine.trim();
+          if (line.isEmpty) continue;
+          final obj = jsonDecode(line);
+          if (obj is Map<String, dynamic>) {
+            final rid = _stringOrNull(obj['resourceId']);
+            if (rid != null && rid.isNotEmpty) {
+              resourcesById[rid] = obj;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final copilotsFile = filesByName['copilots.json'];
+    if (copilotsFile != null) {
+      try {
+        final decoded = jsonDecode(decodeUtf8(copilotsFile.content as List<int>));
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is! Map<String, dynamic>) continue;
+            final name = _stringOrNull(item['name'])?.trim() ?? '';
+            final prompt = _stringOrNull(item['prompt'])?.trim() ?? '';
+            if (name.isEmpty || prompt.isEmpty) continue;
+            copilots.add(ChatboxCopilot(
+              name: name,
+              prompt: prompt,
+              createdAt: (item['createdAt'] as num?)?.toInt() ?? 0,
+            ));
+          }
+        }
+      } catch (_) {}
+    }
+
+    final sessionSettingsFile = filesByName['session-settings.json'];
+    if (sessionSettingsFile != null) {
+      try {
+        final decoded =
+            jsonDecode(decodeUtf8(sessionSettingsFile.content as List<int>));
+        if (decoded is Map<String, dynamic>) {
+          final rawMemories = decoded['agent-memories'];
+          if (rawMemories is List) {
+            for (final item in rawMemories) {
+              if (item is! Map<String, dynamic>) continue;
+              final content = _stringOrNull(item['content'])?.trim() ?? '';
+              if (content.isEmpty) continue;
+              agentMemories.add(ChatboxMemoryEntry(
+                content: content,
+                createdAt: (item['createdAt'] as num?)?.toInt() ?? 0,
+              ));
+            }
+          }
+          final rawSoul = decoded['agent-soul'];
+          if (rawSoul is Map<String, dynamic>) {
+            final soulContent = _stringOrNull(rawSoul['content'])?.trim() ?? '';
+            if (soulContent.isNotEmpty) {
+              agentSoul = soulContent;
+            }
+          }
+        }
+      } catch (_) {}
+    }
 
     for (final file in archive.files) {
       if (!file.isFile) continue;
@@ -414,7 +494,11 @@ abstract final class BackupService {
         try {
           final root = jsonDecode(decodeUtf8(file.content as List<int>));
           if (root is Map<String, dynamic>) {
-            session = _parseChatboxSession(root);
+            session = _parseChatboxSession(
+              root,
+              resourcesById: resourcesById,
+              filesByName: filesByName,
+            );
           }
         } catch (_) {
           // 单个会话解析失败跳过
@@ -422,7 +506,11 @@ abstract final class BackupService {
       } else if (name.endsWith('.jsonl')) {
         try {
           final text = decodeUtf8(file.content as List<int>);
-          session = _parseChatboxSessionJsonl(text);
+          session = _parseChatboxSessionJsonl(
+            text,
+            resourcesById: resourcesById,
+            filesByName: filesByName,
+          );
         } catch (_) {
           // 单个会话解析失败跳过
         }
@@ -449,6 +537,9 @@ abstract final class BackupService {
       providers: providers,
       modelIds: modelIds,
       formatVersion: formatVersion,
+      copilots: copilots,
+      agentMemories: agentMemories,
+      agentSoul: agentSoul,
     );
   }
 
@@ -479,7 +570,11 @@ abstract final class BackupService {
     return '未命名会话';
   }
 
-  static ChatboxSession _parseChatboxSession(Map<String, dynamic> root) {
+  static ChatboxSession _parseChatboxSession(
+    Map<String, dynamic> root, {
+    Map<String, Map<String, dynamic>> resourcesById = const {},
+    Map<String, ArchiveFile> filesByName = const {},
+  }) {
     final id = _stringOrNull(root['id']) ?? '';
     final title = _resolveChatboxTitle(root);
 
@@ -501,7 +596,11 @@ abstract final class BackupService {
     if (rawMessages is List) {
       for (final raw in rawMessages) {
         if (raw is! Map<String, dynamic>) continue;
-        messages.add(_parseChatboxMessage(raw));
+        messages.add(_parseChatboxMessage(
+          raw,
+          resourcesById: resourcesById,
+          filesByName: filesByName,
+        ));
       }
       messages.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
     }
@@ -525,7 +624,11 @@ abstract final class BackupService {
   /// - `message` 行结构为两层嵌套（`row.message` 为树节点，`row.message.message` 为消息体）；
   /// - 优先从当前线程 `rootMessageId` 沿 `activeChildId` 还原主分支线性历史，
   ///   避免重新生成/编辑分支导致重复消息；链路缺失时退化为按时间排序。
-  static ChatboxSession? _parseChatboxSessionJsonl(String jsonlText) {
+  static ChatboxSession? _parseChatboxSessionJsonl(
+    String jsonlText, {
+    Map<String, Map<String, dynamic>> resourcesById = const {},
+    Map<String, ArchiveFile> filesByName = const {},
+  }) {
     Map<String, dynamic>? sessionMap;
     Map<String, dynamic>? metaMap;
     final threads = <Map<String, dynamic>>[];
@@ -628,7 +731,12 @@ abstract final class BackupService {
       final inner = node['message'];
       final rawMsg = inner is Map<String, dynamic> ? inner : node;
       final fallbackTs = (node['createdAt'] as num?)?.toInt() ?? 0;
-      messages.add(_parseChatboxMessage(rawMsg, fallbackTimestampMs: fallbackTs));
+      messages.add(_parseChatboxMessage(
+        rawMsg,
+        fallbackTimestampMs: fallbackTs,
+        resourcesById: resourcesById,
+        filesByName: filesByName,
+      ));
     }
 
     final fallbackCreatedMs = (metaMap?['createdAt'] as num?)?.toInt() ??
@@ -651,11 +759,14 @@ abstract final class BackupService {
   static ChatboxMessage _parseChatboxMessage(
     Map<String, dynamic> raw, {
     int fallbackTimestampMs = 0,
+    Map<String, Map<String, dynamic>> resourcesById = const {},
+    Map<String, ArchiveFile> filesByName = const {},
   }) {
     final role = _stringOrNull(raw['role']) ?? 'user';
     final contentParts = raw['contentParts'];
     final texts = <String>[];
     final reasoning = <String>[];
+    final attachments = <MessageAttachment>[];
     var hasPartText = false;
     var imagePartCount = 0;
     if (contentParts is List) {
@@ -674,8 +785,16 @@ abstract final class BackupService {
             texts.add('[工具结果] ${jsonEncode(result)}');
           }
         } else if (type == 'image') {
-          // 图片引用单独计数，避免写入空文本块
-          imagePartCount++;
+          final storageKey = _stringOrNull(part['storageKey']);
+          final resolved = storageKey != null
+              ? _resolveImageAttachment(storageKey, resourcesById, filesByName)
+              : null;
+          if (resolved != null) {
+            attachments.add(resolved);
+          } else {
+            // 无实体二进制的图片引用计入跳过统计
+            imagePartCount++;
+          }
         } else {
           // 'text' / 'info' 及其它类型按正文处理
           if (textStr.isNotEmpty) {
@@ -717,14 +836,31 @@ abstract final class BackupService {
     if (rawFiles is List) {
       for (final f in rawFiles) {
         if (f is! Map<String, dynamic>) continue;
-        files.add(
-          ChatboxFileRef(
-            id: _stringOrNull(f['id']) ?? _stringOrNull(f['storageKey']) ?? '',
-            name: _stringOrNull(f['name']) ?? '附件',
-            fileType: _stringOrNull(f['fileType']),
-            byteLength: (f['byteLength'] as num?)?.toInt(),
-          ),
-        );
+        final storageKey =
+            _stringOrNull(f['storageKey']) ?? _stringOrNull(f['id']) ?? '';
+        final fileName = _stringOrNull(f['name']) ?? '附件';
+        final fileType = _stringOrNull(f['fileType']);
+        final resolved = storageKey.isNotEmpty
+            ? _resolveTextFileAttachment(
+                storageKey,
+                fileName: fileName,
+                fallbackMimeType: fileType,
+                resourcesById: resourcesById,
+                filesByName: filesByName,
+              )
+            : null;
+        if (resolved != null) {
+          attachments.add(resolved);
+        } else {
+          files.add(
+            ChatboxFileRef(
+              id: _stringOrNull(f['id']) ?? storageKey,
+              name: fileName,
+              fileType: fileType,
+              byteLength: (f['byteLength'] as num?)?.toInt(),
+            ),
+          );
+        }
       }
     }
 
@@ -739,9 +875,70 @@ abstract final class BackupService {
       reasoningContent: reasoning.isEmpty ? null : reasoning.join('\n'),
       timestampMs: timestampMs,
       files: files,
+      attachments: attachments,
       modelId: (modelId != null && modelId.isNotEmpty) ? modelId : null,
       errorMessage: errorMessage,
       imagePartCount: imagePartCount,
+    );
+  }
+
+  static MessageAttachment? _resolveImageAttachment(
+    String storageKey,
+    Map<String, Map<String, dynamic>> resourcesById,
+    Map<String, ArchiveFile> filesByName,
+  ) {
+    final meta = resourcesById[storageKey];
+    if (meta == null) return null;
+    final path = _stringOrNull(meta['path']);
+    if (path == null) return null;
+    final archiveFile = filesByName[path];
+    if (archiveFile == null) return null;
+    final bytes = archiveFile.content as List<int>;
+    if (bytes.isEmpty || bytes.length > _maxResourceImageBytes) return null;
+    final mime = _stringOrNull(meta['mimeType']) ?? 'image/jpeg';
+    final name = path.split('/').last;
+    return MessageAttachment(
+      type: 'image',
+      name: name,
+      mimeType: mime,
+      sizeBytes: bytes.length,
+      dataBase64: base64Encode(bytes),
+      parseStatus: 'none',
+    );
+  }
+
+  static MessageAttachment? _resolveTextFileAttachment(
+    String storageKey, {
+    required String fileName,
+    String? fallbackMimeType,
+    required Map<String, Map<String, dynamic>> resourcesById,
+    required Map<String, ArchiveFile> filesByName,
+  }) {
+    final meta = resourcesById[storageKey];
+    if (meta == null) return null;
+    final contentType = _stringOrNull(meta['contentType']);
+    final mime = _stringOrNull(meta['mimeType']) ?? fallbackMimeType ?? 'text/plain';
+    if (contentType != 'text' && !mime.startsWith('text/')) return null;
+    final path = _stringOrNull(meta['path']);
+    if (path == null) return null;
+    final archiveFile = filesByName[path];
+    if (archiveFile == null) return null;
+    final bytes = archiveFile.content as List<int>;
+    if (bytes.isEmpty) return null;
+    final decoded = decodeUtf8(bytes);
+    final clipped = decoded.length > _maxResourceTextChars
+        ? decoded.substring(0, _maxResourceTextChars)
+        : decoded;
+    final preview = clipped.length > 200 ? clipped.substring(0, 200) : clipped;
+    return MessageAttachment(
+      type: 'file',
+      name: fileName,
+      mimeType: mime,
+      sizeBytes: bytes.length,
+      textPreview: preview,
+      parsedText: clipped,
+      parsedCharCount: decoded.length,
+      parseStatus: 'done',
     );
   }
 
@@ -760,8 +957,11 @@ abstract final class BackupService {
   ///   未匹配使用默认（第一个启用）配置，映射信息返回供报告使用。
   static BackupData mapChatboxToBackup(
     ChatboxZip chatbox,
-    List<ApiConfig> localConfigs,
-  ) {
+    List<ApiConfig> localConfigs, {
+    bool includeCopilots = true,
+    bool includeAgentSoul = false,
+    bool includeAgentMemories = true,
+  }) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final conversations = <BackupConversation>[];
     // 防止同一备份内不同克隆会话因同名+同首条消息时间戳被去重逻辑误吞
@@ -798,6 +998,7 @@ abstract final class BackupService {
         final hasAnyContent = m.content.isNotEmpty ||
             (m.reasoningContent?.isNotEmpty ?? false) ||
             (m.errorMessage?.isNotEmpty ?? false) ||
+            m.attachments.isNotEmpty ||
             m.files.isNotEmpty ||
             m.imagePartCount > 0;
         if (!hasAnyContent) continue;
@@ -812,6 +1013,7 @@ abstract final class BackupService {
             modelId: m.modelId ?? s.modelId,
             errorMessage: m.errorMessage,
             createdAt: m.timestampMs == 0 ? created : m.timestampMs,
+            attachments: m.attachments,
             reasoningContent: m.reasoningContent,
           ),
         );
@@ -834,10 +1036,46 @@ abstract final class BackupService {
       );
     }
 
+    final settings = <String, String>{};
+    if (includeAgentSoul &&
+        chatbox.agentSoul != null &&
+        chatbox.agentSoul!.trim().isNotEmpty) {
+      settings[AppConstants.settingGlobalPrompt] = chatbox.agentSoul!.trim();
+    }
+
+    final promptTemplates = includeCopilots
+        ? chatbox.copilots
+            .map(
+              (c) => BackupPromptTemplate(
+                name: c.name,
+                content: c.prompt,
+                builtin: false,
+                createdAt: c.createdAt == 0 ? now : c.createdAt,
+              ),
+            )
+            .toList()
+        : const <BackupPromptTemplate>[];
+
+    final globalMemories = includeAgentMemories
+        ? chatbox.agentMemories
+            .map(
+              (m) => BackupGlobalMemory(
+                content: m.content,
+                pinned: false,
+                createdAt: m.createdAt == 0 ? now : m.createdAt,
+                updatedAt: m.createdAt == 0 ? now : m.createdAt,
+              ),
+            )
+            .toList()
+        : const <BackupGlobalMemory>[];
+
     return BackupData(
       appVersion: '',
       exportedAt: now,
+      settings: settings,
+      promptTemplates: promptTemplates,
       conversations: conversations,
+      globalMemories: globalMemories,
     );
   }
 
@@ -995,6 +1233,7 @@ abstract final class BackupService {
           };
           final newMsgId = await txn.insert('messages', msgMap);
           report.messagesImported++;
+          report.attachmentsImported += m.attachments.length;
           final refId = m.refId;
           if (refId != null &&
               c.contextSummaryUptoId != null &&
@@ -1077,6 +1316,43 @@ abstract final class BackupService {
         });
         report.activeTasksImported++;
       }
+
+      // 6. global_memories（跨会话全局记忆，如 Chatbox v3 agent-memories）
+      if (data.globalMemories.isNotEmpty) {
+        final memTable = await txn.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+        );
+        if (memTable.isNotEmpty) {
+          final existingGlobalRows = await txn.query(
+            'memories',
+            columns: ['content'],
+            where: 'conversation_id IS NULL',
+          );
+          final seenMem = <String>{
+            for (final r in existingGlobalRows)
+              ((r['content'] as String?) ?? '').trim(),
+          };
+          for (final gm in data.globalMemories) {
+            final text = gm.content.trim();
+            if (text.isEmpty) continue;
+            if (!seenMem.add(text)) {
+              report.globalMemoriesSkipped++;
+              continue;
+            }
+            final ts = gm.createdAt == 0 ? now : gm.createdAt;
+            await txn.insert('memories', {
+              'conversation_id': null,
+              'content': text,
+              'kind': 'manual',
+              'source_message_id': null,
+              'pinned': gm.pinned ? 1 : 0,
+              'created_at': ts,
+              'updated_at': gm.updatedAt == 0 ? ts : gm.updatedAt,
+            });
+            report.globalMemoriesImported++;
+          }
+        }
+      }
     });
 
     // 事务提交成功后补充提示
@@ -1085,9 +1361,15 @@ abstract final class BackupService {
         '导入的模型配置不含 API Key，请在「服务商管理」中手动重填后使用。',
       );
     }
-    if (isChatbox && report.conversationsImported > 0) {
+    if (report.globalMemoriesImported > 0) {
       report.notes.add(
-        'Chatbox 附件内容暂未随消息导入（旧版仅含引用，新版资源文件暂跳过）。',
+        '已导入 ${report.globalMemoriesImported} 条跨会话全局记忆，'
+        '可在「设置 → 跨会话全局记忆」开启后自动生效。',
+      );
+    }
+    if (isChatbox && report.conversationsImported > 0 && report.attachmentsImported == 0) {
+      report.notes.add(
+        'Chatbox 备份中未发现可还原的实体附件资源，已跳过无实体引用。',
       );
     }
     return report;

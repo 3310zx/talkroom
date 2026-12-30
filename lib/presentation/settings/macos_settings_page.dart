@@ -3358,6 +3358,7 @@ class _MemoryPanel extends ConsumerStatefulWidget {
 class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
   final _searchCtrl = TextEditingController();
   String _keyword = '';
+  int _scopeFilter = 0; // 0=全部，1=全局记忆，2=会话记忆
 
   @override
   void initState() {
@@ -3387,7 +3388,9 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
   Future<void> _addMemory(BuildContext context) async {
     final conversations = ref.read(conversationsProvider);
     final controller = TextEditingController();
-    int? conversationId = conversations.isNotEmpty ? conversations.first.id : null;
+    int? conversationId = (_scopeFilter == 2 && conversations.isNotEmpty)
+        ? conversations.first.id
+        : null;
     final content = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -3407,20 +3410,23 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
               ),
             ),
             const SizedBox(height: 12),
-            if (conversations.isNotEmpty)
-              DropdownButtonFormField<int?>(
-                initialValue: conversationId,
-                decoration: const InputDecoration(
-                  labelText: '所属会话',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  for (final c in conversations)
-                    if (c.id != null)
-                      DropdownMenuItem(value: c.id, child: Text(c.title)),
-                ],
-                onChanged: (v) => conversationId = v,
+            DropdownButtonFormField<int?>(
+              initialValue: conversationId,
+              decoration: const InputDecoration(
+                labelText: '作用范围',
+                border: OutlineInputBorder(),
               ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('全局记忆（所有会话生效）'),
+                ),
+                for (final c in conversations)
+                  if (c.id != null)
+                    DropdownMenuItem<int?>(value: c.id, child: Text(c.title)),
+              ],
+              onChanged: (v) => conversationId = v,
+            ),
           ],
         ),
         actions: [
@@ -3435,16 +3441,17 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
         ],
       ),
     );
-    if (content == null || content.isEmpty || conversationId == null) return;
+    if (content == null || content.isEmpty) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     await ref.read(appDatabaseProvider).memoryRepository.insert(MemoryItem(
-          conversationId: conversationId!,
+          conversationId: conversationId,
           content: content,
           kind: 'manual',
           createdAt: now,
           updatedAt: now,
         ));
     ref.invalidate(allMemoriesProvider);
+    ref.invalidate(globalMemoriesProvider);
   }
 
   Future<void> _deleteMemory(BuildContext context, MemoryItem item) async {
@@ -3473,7 +3480,19 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
   @override
   Widget build(BuildContext context) {
     final conversations = ref.watch(conversationsProvider);
-    final memories = _resolveMemories(ref);
+    final settings = ref.watch(settingsProvider);
+    final globalEnabled =
+        settings[AppConstants.settingGlobalMemoryEnabled] == '1';
+    final autoToolEnabled =
+        settings[AppConstants.settingAutoMemoryToolEnabled] != '0';
+    final historyToolEnabled =
+        settings[AppConstants.settingChatHistoryToolEnabled] == '1';
+    final rawMemories = _resolveMemories(ref);
+    final memories = switch (_scopeFilter) {
+      1 => rawMemories.where((m) => m.isGlobal).toList(),
+      2 => rawMemories.where((m) => !m.isGlobal).toList(),
+      _ => rawMemories,
+    };
     final convById = {for (final c in conversations) if (c.id != null) c.id!: c};
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -3489,24 +3508,79 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search),
-              hintText: '搜索记忆内容',
-              suffixIcon: _keyword.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() => _keyword = '');
-                      },
-                    ),
-              border: const OutlineInputBorder(),
-              isDense: true,
+          Card(
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.auto_awesome_outlined),
+                  title: const Text('跨会话全局记忆（GPT 风格）'),
+                  subtitle: const Text('开启后自动将全局记忆注入所有新对话（默认关闭）'),
+                  value: globalEnabled,
+                  onChanged: (v) => ref.read(settingsProvider.notifier).set(
+                      AppConstants.settingGlobalMemoryEnabled, v ? '1' : '0'),
+                ),
+                if (globalEnabled) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.psychology_outlined),
+                    title: const Text('允许 AI 自动保存/遗忘记忆'),
+                    subtitle: const Text('对话中自动识别长期偏好并写入全局记忆库，支持一键撤销'),
+                    value: autoToolEnabled,
+                    onChanged: (v) => ref
+                        .read(settingsProvider.notifier)
+                        .set(AppConstants.settingAutoMemoryToolEnabled,
+                            v ? '1' : '0'),
+                  ),
+                ],
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.history_edu_outlined),
+                  title: const Text('允许 AI 检索历史聊天记录'),
+                  subtitle: const Text('按需通过本地全文检索回忆过往会话片段（默认关闭）'),
+                  value: historyToolEnabled,
+                  onChanged: (v) => ref.read(settingsProvider.notifier).set(
+                      AppConstants.settingChatHistoryToolEnabled,
+                      v ? '1' : '0'),
+                ),
+              ],
             ),
-            onChanged: (v) => setState(() => _keyword = v),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchCtrl,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: '搜索记忆内容',
+                    suffixIcon: _keyword.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _keyword = '');
+                            },
+                          ),
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _keyword = v),
+                ),
+              ),
+              const SizedBox(width: 12),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('全部')),
+                  ButtonSegment(value: 1, label: Text('全局')),
+                  ButtonSegment(value: 2, label: Text('会话')),
+                ],
+                selected: {_scopeFilter},
+                onSelectionChanged: (s) =>
+                    setState(() => _scopeFilter = s.first),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (memories.isEmpty)
@@ -3533,7 +3607,11 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(
-                  item.pinned ? Icons.push_pin : Icons.bookmark_outline,
+                  item.pinned
+                      ? Icons.push_pin
+                      : (item.isGlobal
+                          ? Icons.auto_awesome_outlined
+                          : Icons.bookmark_outline),
                   color: item.pinned ? colorScheme.primary : null,
                 ),
                 title: Text(
@@ -3542,7 +3620,7 @@ class _MemoryPanelState extends ConsumerState<_MemoryPanel> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  '${convById[item.conversationId]?.title ?? '会话 #${item.conversationId}'}'
+                  '${item.isGlobal ? '全局记忆' : (convById[item.conversationId]?.title ?? '会话 #${item.conversationId}')}'
                   ' · ${item.kindLabel}',
                 ),
                 trailing: Row(

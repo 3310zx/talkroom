@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = 'Talkroom';
 
   /// 当前应用版本号（与 pubspec.yaml 的 version 保持一致；检查更新时与远端 tag 比对）
-  static const String appVersion = '1.2.33';
+  static const String appVersion = '1.2.34';
 
   /// 未绑定 API 配置时的会话标题
   static const String defaultConversationTitle = '新会话';
@@ -85,6 +85,21 @@ abstract final class AppConstants {
   // ---- Tool Calling / 内置联网抓取 / MCP 插件 ----
   static const String settingWebFetchEnabled = 'tool_web_fetch_enabled';
   static const String settingMcpServers = 'mcp_servers_json';
+
+  // ---- GPT 风格跨会话全局记忆（默认关闭，按需开启） ----
+  /// 是否启用跨会话全局记忆注入（'1'/'0'，默认 '0'）
+  static const String settingGlobalMemoryEnabled = 'global_memory_enabled';
+
+  /// 是否允许 AI 在对话中自动调用 save_memory / delete_memory 工具（'1'/'0'，默认 '1'，仅全局记忆开启时生效）
+  static const String settingAutoMemoryToolEnabled = 'auto_memory_tool_enabled';
+
+  /// 是否允许 AI 通过 FTS5 检索过往聊天记录（'1'/'0'，默认 '0'）
+  static const String settingChatHistoryToolEnabled =
+      'chat_history_tool_enabled';
+
+  /// 全局记忆单次注入上限（置顶优先 + 最近）
+  static const int globalMemoryInjectMaxCount = 20;
+  static const int globalMemoryInjectMaxChars = 2000;
 
   // ---- 外观主题 ----
   /// 主题模式（'system' 跟随系统 / 'light' 浅色 / 'dark' 深色）

@@ -27,6 +27,16 @@ class MemoryRepositoryImpl implements MemoryRepository {
   }
 
   @override
+  Future<List<MemoryItem>> listGlobal() async {
+    final rows = await _db.query(
+      'memories',
+      where: 'conversation_id IS NULL',
+      orderBy: 'pinned DESC, updated_at DESC, id DESC',
+    );
+    return rows.map(MemoryItem.fromMap).toList();
+  }
+
+  @override
   Future<List<MemoryItem>> listAll() async {
     final rows = await _db.query(
       'memories',
@@ -70,6 +80,17 @@ class MemoryRepositoryImpl implements MemoryRepository {
   @override
   Future<void> delete(int id) async {
     await _db.delete('memories', where: 'id = ?', whereArgs: [id]);
+  }
+
+  @override
+  Future<int> deleteGlobalByKeyword(String keyword) async {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return 0;
+    return _db.delete(
+      'memories',
+      where: 'conversation_id IS NULL AND content LIKE ?',
+      whereArgs: ['%$kw%'],
+    );
   }
 
   @override

@@ -50,7 +50,7 @@ class AppDatabase {
 
     _db = await openDatabase(
       path,
-      version: 16,
+      version: 17,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -214,13 +214,12 @@ class AppDatabase {
     await _createMessagesFts(db);
   }
 
-  /// 记忆库表（version 12）。记忆条目独立于消息：源消息删除后记忆仍保留；
-  /// 记忆不纳入局域网同步与备份（决策 D7 / D8，仅本机数据）。
+  /// 记忆库表（version 12 建表，version 17 起 conversation_id 可空表示全局记忆）。
   Future<void> _createMemoriesTable(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS memories (
         id                INTEGER PRIMARY KEY AUTOINCREMENT,
-        conversation_id   INTEGER NOT NULL,
+        conversation_id   INTEGER,
         content           TEXT NOT NULL,
         kind              TEXT NOT NULL DEFAULT 'manual',
         source_message_id INTEGER,
@@ -332,6 +331,50 @@ class AppDatabase {
     if (oldVersion < 16) {
       await _createMessagesFts(db);
     }
+    // version 16 -> 17：memories.conversation_id 改为可空以支持跨会话全局记忆
+    if (oldVersion < 17) {
+      await _migrateV17(db);
+    }
+  }
+
+  /// version 16 -> 17 迁移：重建 `memories` 表使 `conversation_id` 允许为 NULL
+  /// （NULL 表示全局记忆），幂等保留全部既有记录与索引。
+  Future<void> _migrateV17(Database db) async {
+    final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memories'");
+    if (tables.isEmpty) {
+      await _createMemoriesTable(db);
+      return;
+    }
+    final cols = await db.rawQuery('PRAGMA table_info(memories)');
+    final convCol = cols.where((c) => c['name'] == 'conversation_id');
+    if (convCol.isEmpty || (convCol.first['notnull'] as int? ?? 0) == 0) {
+      return; // 已可空，幂等跳过
+    }
+    await db.execute('''
+      CREATE TABLE memories_v17 (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        conversation_id   INTEGER,
+        content           TEXT NOT NULL,
+        kind              TEXT NOT NULL DEFAULT 'manual',
+        source_message_id INTEGER,
+        pinned            INTEGER NOT NULL DEFAULT 0,
+        created_at        INTEGER NOT NULL,
+        updated_at        INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      INSERT INTO memories_v17
+        (id, conversation_id, content, kind, source_message_id, pinned, created_at, updated_at)
+      SELECT id, conversation_id, content, kind, source_message_id, pinned, created_at, updated_at
+      FROM memories
+    ''');
+    await db.execute('DROP TABLE memories');
+    await db.execute('ALTER TABLE memories_v17 RENAME TO memories');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_memories_conv
+      ON memories(conversation_id, updated_at DESC)
+    ''');
   }
 
   /// 创建 messages_fts 全文索引与增量维护触发器；若平台 SQLite 未编译 FTS5

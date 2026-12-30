@@ -21,6 +21,7 @@ class MemoriesPage extends ConsumerStatefulWidget {
 class _MemoriesPageState extends ConsumerState<MemoriesPage> {
   final _searchCtrl = TextEditingController();
   String _keyword = '';
+  int _scopeFilter = 0; // 0=全部，1=全局记忆，2=会话记忆
 
   @override
   void dispose() {
@@ -31,15 +32,20 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
   @override
   Widget build(BuildContext context) {
     final conversations = ref.watch(conversationsProvider);
-    final memories = _keyword.trim().isEmpty
+    final rawMemories = _keyword.trim().isEmpty
         ? ref.watch(allMemoriesProvider).maybeWhen(
             data: (list) => list,
-            orElse: () => const [],
+            orElse: () => const <MemoryItem>[],
           )
         : ref.watch(memorySearchProvider(_keyword.trim())).maybeWhen(
             data: (list) => list,
-            orElse: () => const [],
+            orElse: () => const <MemoryItem>[],
           );
+    final memories = switch (_scopeFilter) {
+      1 => rawMemories.where((m) => m.isGlobal).toList(),
+      2 => rawMemories.where((m) => !m.isGlobal).toList(),
+      _ => rawMemories,
+    };
     final convById = {for (final c in conversations) if (c.id != null) c.id!: c};
 
     return Scaffold(
@@ -73,6 +79,22 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
               onChanged: (v) => setState(() => _keyword = v),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('全部')),
+                  ButtonSegment(value: 1, label: Text('全局记忆')),
+                  ButtonSegment(value: 2, label: Text('会话记忆')),
+                ],
+                selected: {_scopeFilter},
+                onSelectionChanged: (s) =>
+                    setState(() => _scopeFilter = s.first),
+              ),
+            ),
+          ),
           Expanded(
             child: memories.isEmpty
                 ? const Center(child: Text('还没有记忆\n在消息长按菜单「保存到记忆库」添加', textAlign: TextAlign.center))
@@ -82,12 +104,19 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, index) {
                       final item = memories[index];
-                      final conv = convById[item.conversationId];
+                      final conv = item.conversationId == null
+                          ? null
+                          : convById[item.conversationId];
+                      final scopeLabel = item.isGlobal
+                          ? '全局记忆'
+                          : (conv?.title ?? '会话 #${item.conversationId}');
                       return ListTile(
                         leading: Icon(
                           item.pinned
                               ? Icons.push_pin
-                              : Icons.bookmark_outline,
+                              : (item.isGlobal
+                                  ? Icons.auto_awesome_outlined
+                                  : Icons.bookmark_outline),
                           color: item.pinned
                               ? Theme.of(context).colorScheme.primary
                               : null,
@@ -98,8 +127,7 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          '${conv?.title ?? '会话 #${item.conversationId}'} · '
-                          '${item.kindLabel} · ${_formatTime(item.updatedAt)}',
+                          '$scopeLabel · ${item.kindLabel} · ${_formatTime(item.updatedAt)}',
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -111,8 +139,13 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
                                     ? Icons.push_pin
                                     : Icons.push_pin_outlined,
                               ),
-                              onPressed: () =>
-                                  ref.read(memoriesProvider.notifier).togglePinned(item),
+                              onPressed: () async {
+                                await ref
+                                    .read(memoriesProvider.notifier)
+                                    .togglePinned(item);
+                                ref.invalidate(allMemoriesProvider);
+                                ref.invalidate(globalMemoriesProvider);
+                              },
                             ),
                             IconButton(
                               tooltip: '删除',
@@ -142,8 +175,10 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
 
   Future<void> _addMemory(BuildContext context, List<Conversation> conversations) async {
     final controller = TextEditingController();
-    int? conversationId;
-    if (conversations.isNotEmpty) conversationId = conversations.first.id;
+    // 默认选全局记忆（若在会话记忆 Tab 下且有会话则默认首个会话）
+    int? conversationId = (_scopeFilter == 2 && conversations.isNotEmpty)
+        ? conversations.first.id
+        : null;
     final content = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -166,13 +201,17 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
             DropdownButtonFormField<int?>(
               initialValue: conversationId,
               decoration: const InputDecoration(
-                labelText: '所属会话',
+                labelText: '作用范围',
                 border: OutlineInputBorder(),
               ),
               items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('全局记忆（所有会话生效）'),
+                ),
                 for (final c in conversations)
                   if (c.id != null)
-                    DropdownMenuItem(value: c.id, child: Text(c.title)),
+                    DropdownMenuItem<int?>(value: c.id, child: Text(c.title)),
               ],
               onChanged: (v) => conversationId = v,
             ),
@@ -191,22 +230,16 @@ class _MemoriesPageState extends ConsumerState<MemoriesPage> {
       ),
     );
     if (content == null || content.isEmpty) return;
-    if (conversationId == null) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先创建会话，再添加记忆')),
-      );
-      return;
-    }
     final now = DateTime.now().millisecondsSinceEpoch;
     await ref.read(appDatabaseProvider).memoryRepository.insert(MemoryItem(
-          conversationId: conversationId!,
+          conversationId: conversationId,
           content: content,
           kind: 'manual',
           createdAt: now,
           updatedAt: now,
         ));
     ref.invalidate(allMemoriesProvider);
+    ref.invalidate(globalMemoriesProvider);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已添加记忆')),

@@ -30,6 +30,7 @@ class BackupData {
   final List<BackupPromptTemplate> promptTemplates;
   final List<BackupConversation> conversations;
   final List<BackupActiveTask> activeTasks;
+  final List<BackupGlobalMemory> globalMemories;
 
   const BackupData({
     this.schemaVersion = kBackupSchemaVersion,
@@ -40,6 +41,7 @@ class BackupData {
     this.promptTemplates = const [],
     this.conversations = const [],
     this.activeTasks = const [],
+    this.globalMemories = const [],
   });
 
   Map<String, dynamic> toJson() {
@@ -54,6 +56,8 @@ class BackupData {
         'prompt_templates': promptTemplates.map((e) => e.toJson()).toList(),
         'conversations': conversations.map((e) => e.toJson()).toList(),
         'active_tasks': activeTasks.map((e) => e.toJson()).toList(),
+        if (globalMemories.isNotEmpty)
+          'global_memories': globalMemories.map((e) => e.toJson()).toList(),
       },
     };
   }
@@ -92,6 +96,42 @@ class BackupData {
           .whereType<Map<String, dynamic>>()
           .map(BackupActiveTask.fromJson)
           .toList(),
+      globalMemories: (data['global_memories'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(BackupGlobalMemory.fromJson)
+          .toList(),
+    );
+  }
+}
+
+/// 跨会话全局记忆备份项（用于 Chatbox v3 `agent-memories` 或全局记忆导入）。
+class BackupGlobalMemory {
+  final String content;
+  final bool pinned;
+  final int createdAt;
+  final int updatedAt;
+
+  const BackupGlobalMemory({
+    required this.content,
+    this.pinned = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'content': content,
+        'pinned': pinned ? 1 : 0,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+      };
+
+  factory BackupGlobalMemory.fromJson(Map<String, dynamic> map) {
+    final created = map['created_at'] as int? ?? 0;
+    return BackupGlobalMemory(
+      content: map['content'] as String? ?? '',
+      pinned: (map['pinned'] as int? ?? 0) == 1,
+      createdAt: created,
+      updatedAt: map['updated_at'] as int? ?? created,
     );
   }
 }
@@ -467,16 +507,59 @@ class ChatboxZip {
   /// 备份格式版本（旧版无 manifest 时为 null，新版 v3 为 3）。
   final int? formatVersion;
 
+  /// `copilots.json` 中的自定义角色（可映射为 Prompt 模板）。
+  final List<ChatboxCopilot> copilots;
+
+  /// `session-settings.json` 中的 `agent-memories`（可导入跨会话全局记忆库）。
+  final List<ChatboxMemoryEntry> agentMemories;
+
+  /// `session-settings.json` 中的 `agent-soul.content`（可选导入为全局提示词）。
+  final String? agentSoul;
+
   const ChatboxZip({
     required this.sessions,
     required this.providers,
     required this.modelIds,
     this.formatVersion,
+    this.copilots = const [],
+    this.agentMemories = const [],
+    this.agentSoul,
   });
 
   /// 全部会话的消息总数。
   int get messagesCount =>
       sessions.fold<int>(0, (sum, s) => sum + s.messages.length);
+
+  /// 已成功从 `resources/*` 匹配并还原的实体附件总数。
+  int get resolvedAttachmentsCount => sessions.fold<int>(
+        0,
+        (sum, s) => sum +
+            s.messages.fold<int>(0, (mSum, m) => mSum + m.attachments.length),
+      );
+}
+
+/// Chatbox `copilots.json` 角色定义。
+class ChatboxCopilot {
+  final String name;
+  final String prompt;
+  final int createdAt;
+
+  const ChatboxCopilot({
+    required this.name,
+    required this.prompt,
+    required this.createdAt,
+  });
+}
+
+/// Chatbox `session-settings.json` 中的 `agent-memories` 条目。
+class ChatboxMemoryEntry {
+  final String content;
+  final int createdAt;
+
+  const ChatboxMemoryEntry({
+    required this.content,
+    required this.createdAt,
+  });
 }
 
 /// Chatbox 会话（旧版 session.json 或新版 sessions/<uuid>.jsonl）。
@@ -533,6 +616,7 @@ class ChatboxMessage {
   final String? reasoningContent;
   final int timestampMs;
   final List<ChatboxFileRef> files;
+  final List<MessageAttachment> attachments;
   final String? modelId;
   final String? errorMessage;
   final int imagePartCount;
@@ -543,6 +627,7 @@ class ChatboxMessage {
     this.reasoningContent,
     required this.timestampMs,
     this.files = const [],
+    this.attachments = const [],
     this.modelId,
     this.errorMessage,
     this.imagePartCount = 0,
@@ -577,6 +662,9 @@ class ImportReport {
   int messagesImported = 0;
   int activeTasksImported = 0;
   int activeTasksSkipped = 0;
+  int globalMemoriesImported = 0;
+  int globalMemoriesSkipped = 0;
+  int attachmentsImported = 0;
   int attachmentsSkipped = 0;
   final List<String> notes;
 
@@ -601,8 +689,14 @@ class ImportReport {
     if (activeTasksSkipped > 0) {
       buffer.write('（跳过 $activeTasksSkipped）');
     }
+    if (globalMemoriesImported > 0) {
+      buffer.write('，全局记忆 $globalMemoriesImported 条');
+    }
+    if (attachmentsImported > 0) {
+      buffer.write('，实体附件 $attachmentsImported 个');
+    }
     if (attachmentsSkipped > 0) {
-      buffer.write('，附件因无二进制数据跳过 $attachmentsSkipped 个');
+      buffer.write('，无实体附件引用跳过 $attachmentsSkipped 个');
     }
     return buffer.toString();
   }

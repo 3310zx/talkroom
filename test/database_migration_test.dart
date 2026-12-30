@@ -222,4 +222,65 @@ void main() {
       }
     });
   });
+
+  group('数据库迁移 v16 -> v17（memories.conversation_id 可空支持全局记忆）', () {
+    test('迁移保留既有会话记忆，且支持写入与查询 NULL 全局记忆', () async {
+      sqfliteFfiInit();
+      final db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false, version: 16),
+      );
+      try {
+        await db.execute('''
+          CREATE TABLE memories (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id   INTEGER NOT NULL,
+            content           TEXT NOT NULL,
+            kind              TEXT NOT NULL DEFAULT 'manual',
+            source_message_id INTEGER,
+            pinned            INTEGER NOT NULL DEFAULT 0,
+            created_at        INTEGER NOT NULL,
+            updated_at        INTEGER NOT NULL
+          )
+        ''');
+        await db.insert('memories', {
+          'conversation_id': 7,
+          'content': '旧会话记忆',
+          'kind': 'manual',
+          'pinned': 1,
+          'created_at': 100,
+          'updated_at': 100,
+        });
+
+        await AppDatabase.runMigrations(db, 16, 17);
+        // 幂等再跑一次
+        await AppDatabase.runMigrations(db, 16, 17);
+
+        final appDb = AppDatabase.forTesting(db);
+        final convMems = await appDb.memoryRepository.listByConversation(7);
+        expect(convMems, hasLength(1));
+        expect(convMems.single.content, '旧会话记忆');
+
+        // 写入全局记忆（conversation_id = NULL）
+        await db.insert('memories', {
+          'conversation_id': null,
+          'content': '偏好简洁中文回答',
+          'kind': 'auto',
+          'pinned': 0,
+          'created_at': 200,
+          'updated_at': 200,
+        });
+        final globalMems = await appDb.memoryRepository.listGlobal();
+        expect(globalMems, hasLength(1));
+        expect(globalMems.single.isGlobal, isTrue);
+
+        final deleted =
+            await appDb.memoryRepository.deleteGlobalByKeyword('简洁中文');
+        expect(deleted, 1);
+        expect(await appDb.memoryRepository.listGlobal(), isEmpty);
+      } finally {
+        await db.close();
+      }
+    });
+  });
 }

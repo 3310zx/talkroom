@@ -15,6 +15,11 @@ final allMemoriesProvider = FutureProvider<List<MemoryItem>>(
   (ref) => ref.watch(appDatabaseProvider).memoryRepository.listAll(),
 );
 
+/// 跨会话全局记忆（conversation_id IS NULL，置顶优先 + 最近）。
+final globalMemoriesProvider = FutureProvider<List<MemoryItem>>(
+  (ref) => ref.watch(appDatabaseProvider).memoryRepository.listGlobal(),
+);
+
 /// 指定会话的记忆列表（会话详情面板使用，置顶优先 + 最近）。
 final conversationMemoriesProvider =
     FutureProvider.family<List<MemoryItem>, int>(
